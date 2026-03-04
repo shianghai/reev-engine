@@ -29,6 +29,7 @@ if (!isMainThread) {
       currentPageGetterName,
       nextPageGetterName,
       schemaMapper,
+      trustScore,
       found,
 
     } = task;
@@ -41,6 +42,7 @@ if (!isMainThread) {
       sourceUrl: baseUrl,
       sourceEndpoint: endPointName,
       searchPhrase: query,
+      trustScore,
     }
 
     //import api module
@@ -62,7 +64,7 @@ if (!isMainThread) {
       //save response to db;
       
       if(response) {
-        const data = apiInstance[responseParserName](response);
+        const data = await apiInstance[responseParserName](response);
         try{
           const {current_page, total_pages} = await saveResponse(data, ReevItemSchema, MongooseConnection, _idProps, dbItemProps, phraseCacheInstance, schemaMapper);
           if(current_page){

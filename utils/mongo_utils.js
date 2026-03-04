@@ -22,11 +22,63 @@ async function saveResponse(data, schema, connection,  _idProps, dbItemProps, ca
         else {
           model = mongoose.model('reevitems', schema);
         }
-        const schemaData = GetSchemaData(value, schemaMapper);
+
+        // ── AI-classified data takes priority over static schemaMapper ──
+        let schemaData;
+        let itemCategory = dbItemProps.category;
+        const apiTrustScore = dbItemProps.trustScore || { source: 5.0, aiEnriched: 8.0, tier: 'unknown' };
+        let finalTrustScore = apiTrustScore.source;
+        let finalTrustTier = apiTrustScore.tier;
+
+        if (value._extractedData) {
+          // The AI classified this result into a specific entity category
+          // and extracted schema-specific fields from the crawled page.
+          schemaData = value._extractedData;
+          itemCategory = value._classifiedCategory || itemCategory;
+
+          // Merge lightweight AI context into the schema data so it's
+          // persisted alongside the entity fields.
+          if (value._aiContext) {
+            schemaData._aiContext = value._aiContext;
+
+            // Factor in AI relevance score to adjust trust
+            const relevance = value._aiContext.ai_relevance_score;
+            const quality = value._aiContext.ai_content_quality;
+
+            // Weighted blend: 40% source trust + 60% AI trust
+            finalTrustScore = parseFloat(
+              ((apiTrustScore.source * 0.4) + (apiTrustScore.aiEnriched * 0.6)).toFixed(1)
+            );
+
+            // Apply modifiers based on AI confidence signals
+            if (typeof relevance === 'number') {
+              // Low-relevance pages get a penalty (up to -1.5)
+              finalTrustScore += (relevance - 0.5) * 3; // range: -1.5 to +1.5
+            }
+            if (quality === 'low')  finalTrustScore -= 0.5;
+            if (quality === 'high') finalTrustScore += 0.5;
+
+            // Clamp to 0-10
+            finalTrustScore = parseFloat(Math.max(0, Math.min(10, finalTrustScore)).toFixed(1));
+            finalTrustTier = 'ai_enriched';
+          }
+        } else {
+          // Fallback: use the static schemaMapper (non-AI path, or AI failed)
+          schemaData = GetSchemaData(value, schemaMapper);
+        }
+
         const id = constructId({...value, ...dbItemProps}, _idProps);
+
+        // Strip the trustScore object from dbItemProps before spreading
+        // (we save it as a flat number + tier string instead)
+        const { trustScore: _ts, ...cleanDbProps } = dbItemProps;
+
         const newReevItem = new model({
             id,
-          ...dbItemProps, 
+          ...cleanDbProps,
+          category: itemCategory,
+          trustScore: finalTrustScore,
+          trustTier: finalTrustTier,
           itemInfo: {...schemaData}
         }); 
           

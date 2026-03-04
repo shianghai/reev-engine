@@ -1,4 +1,23 @@
 /**
+ * Trust Score Tiers
+ * ─────────────────────────────────────────────────────────────────────
+ * Trust scores represent how reliable a data source is on a 0-10 scale.
+ *
+ *   10.0  — Paid / official API with verified data (e.g. licensed DB)
+ *    9.0  — Paid API with community-sourced data (e.g. TMDB, Spotify)
+ *    8.0  — AI analysis & extraction (LLM-classified from crawled pages)
+ *    7.0  — Free / unpaid API with structured responses
+ *    6.0  — Free API with unverified or user-generated data
+ *    5.0  — Web scraping / crawled page data (no AI enrichment)
+ *    3.0  — Unverified or anonymous sources
+ *
+ * When AI enrichment overrides the source data, the final trust score is
+ * a weighted blend:  (apiTrust × 0.4) + (aiTrust × 0.6)
+ * This reflects that the entity data now primarily comes from the AI
+ * extraction while the source URL still anchors it to a real page.
+ */
+
+/**
  * The configuration object for each API Integration.
  *
  * @typedef {Object} apiConfig
@@ -13,6 +32,10 @@
  * @property {string} totalPagesGetterName - The name of the function used to get the total number of pages in a response from the API.
  * @property {string} currentPageGetterName - The name of the function used to get the current page number in a response from the API.
  * @property {Object[]} schemaMapper - An array of objects mapping API response properties to desired property names in the application schema.
+ * @property {Object} trustScore - Trust score configuration for this API source.
+ * @property {number} trustScore.source - Base trust score for data coming directly from this API (0-10).
+ * @property {number} [trustScore.aiEnriched] - Trust score applied when AI enrichment overrides source data (0-10). Only needed for APIs that use AI extraction (e.g. Google Search).
+ * @property {string} trustScore.tier - Human-readable tier label.
  */
 
 /** 
@@ -58,6 +81,7 @@ const APICategories = [
                  baseUrl: 'https://api.themoviedb.org/3',
                  _idProps: ['title', 'id', 'category', 'source'],
                  modulePath: '../wrappers/movies/tmdb/tmdb.js',
+                 trustScore: { source: 9.0, tier: 'paid_community' },
                  endPointNames: ['searchMovie', 'searchTvShow', 'searchPeople',],
                  errorHandlerName: 'handleTmdbError',
                  responseParserName: 'parseTmdbResponse',
@@ -78,15 +102,24 @@ const APICategories = [
                 apiKey: "AIzaSyA5Tfxl_yQcrbpjmq95NskuKFGDAjTB5Qg",
                 baseUrl: 'https://customsearch.googleapis.com/',
                 modulePath: '../wrappers/google/google.js',
+                trustScore: { source: 7.0, aiEnriched: 8.0, tier: 'free_structured' },
                 _idProps: ['title', 'url', 'source'],
                 endPointNames: ['searchGoogle'],
                 errorHandlerName: 'handleGoogleError',
-                responseParserName: 'parseGoogleResponse',
+                responseParserName: 'parseGoogleResponseWithCrawl',
                 totalPagesGetterName: 'getTotalPages',
                 nextPageGetterName: 'getNextPage',
                 currentPageGetterName: 'getCurrentPage',       
-                schemaMapper: [{ image_url: ['pagemap', 'cse_image', 'src'] }, { description: 'snippet' }, 
-                    { title: 'title' }, { has_video: 'video' }, { thumbnail_url: ['pagemap', 'cse_thumbnail', 'src'] }, { video_url: ['videoobject', 'url']}, {'display_url': 'displayLink'}, {'url': 'link'}]
+                schemaMapper: [
+                    { image_url: ['pagemap', 'cse_image', 'src'] },
+                    { description: 'snippet' },
+                    { title: 'title' },
+                    { has_video: 'video' },
+                    { thumbnail_url: ['pagemap', 'cse_thumbnail', 'src'] },
+                    { video_url: ['videoobject', 'url'] },
+                    { display_url: 'displayLink' },
+                    { url: 'link' },
+                ]
             },
         ]
     }

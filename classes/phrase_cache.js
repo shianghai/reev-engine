@@ -1,53 +1,94 @@
-import mongoose from "mongoose";
+import { createClient } from 'redis';
 import 'dotenv/config';
-import PhraseCacheSchema from "../schemas/phrase_cache_schema.js";
 
-export default class PhraseCache{
-    constructor(searchPhrase, endpointName){
+export default class PhraseCache {
+    constructor(searchPhrase, endpointName) {
         this.searchPhrase = searchPhrase;
         this.endpointName = endpointName;
-        
+        this.client = createClient({ url: process.env.REDIS_URL || 'redis://localhost:6379' });
+        this.connected = false;
 
-        const cacheConnection = mongoose.createConnection(process.env.MONGODB_URI, {
-            useNewUrlParser: true,
-            useUnifiedTopology: true 
-         });
-        this.phraseCacheModel = cacheConnection.model('searchPhraseCache', PhraseCacheSchema);
+        this.client.on('error', (err) => {
+            console.error('Redis client error:', err);
+        });
     }
-    
-  
-    async getCache(endPointId){
-        try {
-          const cache = await this.phraseCacheModel
-            .findOne({ endPointId: endPointId })
-            .maxTimeMS(30000) // set maxTimeMS to 30 seconds //TODO: optimize this later
-            .exec();
-            return cache;
-        } catch (error) {
-          throw error;
-        }
-      } 
-      
 
     /**
-     * @method setCache saves the current state of an endpoint with respect to the search phrase
-     * @param {int} pageNumber  the latest page that has been processed by the endpoint with regards to the searchPhrase
+     * Ensures the Redis client is connected before performing operations.
      */
-    async saveCache(cache){
-        console.log(cache)
-        try{
-            const savedCache = await this.phraseCacheModel.findOneAndUpdate({endPointId: cache.endPointId}, cache, {
-                upsert: true,
-            })
-            .maxTimeMS(30000)
-            .exec()
-            
-            return savedCache;
+    async ensureConnected() {
+        if (!this.connected) {
+            await this.client.connect();
+            this.connected = true;
         }
-        catch(error){
+    }
+
+    /**
+     * Builds the Redis key for a given endpoint.
+     * @param {string} endPointId
+     * @returns {string}
+     */
+    _cacheKey(endPointId) {
+        return `phrase_cache:${endPointId}`;
+    }
+
+    /**
+     * Retrieves the cache for a given endpoint.
+     * @param {string} endPointId
+     * @returns {Object|null} cache object with cachedPhrases as a Map, or null if not found
+     */
+    async getCache(endPointId) {
+        try {
+            await this.ensureConnected();
+            const data = await this.client.get(this._cacheKey(endPointId));
+            if (!data) return null;
+
+            const parsed = JSON.parse(data);
+            // Convert cachedPhrases plain object back to a Map for compatibility
+            parsed.cachedPhrases = new Map(Object.entries(parsed.cachedPhrases || {}));
+            return parsed;
+        } catch (error) {
             throw error;
         }
+    }
 
-       
+    /**
+     * Saves the current state of an endpoint cache.
+     * @param {Object} cache the cache object to save (cachedPhrases can be a Map or plain object)
+     * @returns {Object} the saved cache object with cachedPhrases as a Map
+     */
+    async saveCache(cache) {
+        console.log(cache);
+        try {
+            await this.ensureConnected();
+            const key = this._cacheKey(cache.endPointId);
+
+            // Convert Map to plain object for JSON serialization
+            const serializable = {
+                ...cache,
+                cachedPhrases: cache.cachedPhrases instanceof Map
+                    ? Object.fromEntries(cache.cachedPhrases)
+                    : cache.cachedPhrases,
+            };
+
+            await this.client.set(key, JSON.stringify(serializable));
+
+            // Return the cache with cachedPhrases as a Map (consistent with getCache)
+            const result = { ...serializable };
+            result.cachedPhrases = new Map(Object.entries(result.cachedPhrases));
+            return result;
+        } catch (error) {
+            throw error;
+        }
+    }
+
+    /**
+     * Disconnects the Redis client.
+     */
+    async disconnect() {
+        if (this.connected) {
+            await this.client.disconnect();
+            this.connected = false;
+        }
     }
 }

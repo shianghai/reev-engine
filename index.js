@@ -1,110 +1,54 @@
-import WorkerPool from "./classes/worker_pool.js";
-import os from 'node:os';
-import APICategories from "./data/api_categories.js";
+import 'dotenv/config';
+import ReevEngine from './engine/reev_engine.js';
+import DBService from './services/db_service.js';
+import createApp from './api/server.js';
 
+const PORT = process.env.PORT || 3000;
 
-const query = 'milk';
-//const numThreads = os.availableParallelism();
-let found = false;
- setTimeout(() => {
- process.exit(1);
-}, 3 * 60 * 1000);
+async function main() {
+    // 1. Initialise the database service
+    const dbService = new DBService();
+    await dbService.init();
+    console.log('[startup] DB service initialised');
 
+    // 2. Initialise the reev engine (worker pools)
+    const engine = new ReevEngine();
+    engine.init();
 
+    // Log engine events
+    engine.on('search:started', ({ searchId, query, totalTasks }) => {
+        console.log(`[engine] Search started: "${query}" (${totalTasks} tasks) [${searchId}]`);
+    });
+    engine.on('search:result', ({ searchId, endPointName, apiName }) => {
+        console.log(`[engine] Task complete: ${apiName}/${endPointName} [${searchId}]`);
+    });
+    engine.on('search:error', ({ searchId, endPointName, apiName, error }) => {
+        console.error(`[engine] Task error: ${apiName}/${endPointName} [${searchId}]`, error);
+    });
+    engine.on('search:complete', ({ searchId, query, totalTasks, errors }) => {
+        console.log(`[engine] Search complete: "${query}" (${totalTasks} tasks, ${errors.length} errors) [${searchId}]`);
+    });
 
-const apiWorkerPools = {};
+    // 3. Create and start the API server
+    const app = createApp({ engine, dbService });
 
+    app.listen(PORT, () => {
+        console.log(`[startup] Reev Engine API running on http://localhost:${PORT}`);
+        console.log(`[startup] Search endpoint: GET http://localhost:${PORT}/api/search?q=<query>`);
+    });
 
-for (const category of APICategories) {
-  for(const api of category.apiList){
-    const numThreads = api.endPointNames.length < os.cpus().length ? api.endPointNames.length : os.cpus().length;
-    apiWorkerPools[api.name] = new WorkerPool(numThreads, '../processors/api_processor.js');
-    
-  }
+    // Graceful shutdown
+    const shutdown = () => {
+        console.log('\n[shutdown] Shutting down...');
+        engine.shutdown();
+        process.exit(0);
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
 }
 
-
-// // Initialize the counter
-// let closedPools = 0;
-
-// // Loop through the worker pools and close them
-// for (const pool of Object.values(apiWorkerPools)) {
-//   pool.on('done', () => {
-//     console.log(`pool ${pool} done `)
-//     pool.close();
-//     closedPools++;
-
-//     // Check if all the pools have been closed
-//     if (closedPools === Object.values(apiWorkerPools).length) {
-//       console.log("all tasks completed")
-//       // Terminate the process
-//       process.exit();
-//     }
-//   });
-// }
-
-
-for (const category of APICategories) {
-
-  const categoryName = category.name;
-
-  for (const api of category.apiList) {
-
-    const apiName = api.name;
-
-    const pool = apiWorkerPools[apiName];
-
-    const modulePath = api.modulePath;
-
-    const apiKey = api.apiKey;
-
-    const baseUrl = api.baseUrl;
-
-    const errorHandlerName = api.errorHandlerName;
-
-    const responseParserName = api.responseParserName;
-
-    const _idProps = api._idProps;
-    
-    const totalPagesGetterName = api.totalPagesGetterName;
-
-    const currentPageGetterName = api.currentPageGetterName;
-    const nextPageGetterName = api.nextPageGetterName;
-    const schemaMapper = api.schemaMapper;
-  
-    for(const endPointName of api.endPointNames){
-      const task = {
-        categoryName, 
-        apiName, 
-        modulePath, 
-        endPointName, 
-        apiKey, 
-        baseUrl, 
-        query, 
-        errorHandlerName, 
-        responseParserName,
-        _idProps,
-        totalPagesGetterName,
-        currentPageGetterName,
-        nextPageGetterName,
-        schemaMapper,
-        found,  
-      }
-
-
-
-      pool.runTask(task, (err, result) => {
-        if (err) {
-          console.error(`Error processing task: ${err}`);
-        } else {
-          console.log(`\n Result for task ${JSON.stringify(task)}: ${JSON.stringify(result)}`);
-          //process.exit(0)
-        }
-      });
-    }    
-  }
-}
-
-
-
-
+main().catch((err) => {
+    console.error('[startup] Fatal error:', err);
+    process.exit(1);
+});
