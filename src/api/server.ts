@@ -1,0 +1,48 @@
+import express, { type Application } from 'express';
+import searchRouter from './routes/search.js';
+import { contextMiddleware, type AppContext } from './middleware/context.js';
+import ConnectionManager from '../services/connection_manager.js';
+import logger from '../utils/logger.js';
+
+export type { AppContext };
+
+/**
+ * Creates and configures the Express application.
+ */
+export default function createApp(ctx: AppContext): Application {
+    const app = express();
+
+    // Middleware
+    app.use(express.json({ limit: '1mb' }));
+    app.use(contextMiddleware(ctx));
+
+    // Health check
+    app.get('/health', (_req, res) => {
+        const connMgr = ConnectionManager.getInstance();
+        const status = connMgr.isMongoReady && connMgr.isRedisReady ? 'ok' : 'degraded';
+        res.status(status === 'ok' ? 200 : 503).json({
+            status,
+            uptime: process.uptime(),
+            mongo: connMgr.isMongoReady,
+            redis: connMgr.isRedisReady,
+        });
+    });
+
+    // API routes
+    app.use('/api', searchRouter);
+
+    // 404 handler
+    app.use((_req, res) => {
+        res.status(404).json({ error: 'Not found' });
+    });
+
+    // Error handler
+    app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        logger.error({ err }, 'API Error');
+        res.status(err.status || 500).json({
+            error: err.message || 'Internal server error',
+        });
+    });
+
+    return app;
+}

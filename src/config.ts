@@ -1,0 +1,77 @@
+import 'dotenv/config';
+import logger from './utils/logger.js';
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function required(key: string): string {
+    const val = process.env[key];
+    if (!val || val.trim().length === 0) {
+        throw new Error(`Missing required environment variable: ${key}`);
+    }
+    return val.trim();
+}
+
+function optional(key: string, fallback: string): string {
+    const val = process.env[key];
+    return val && val.trim().length > 0 ? val.trim() : fallback;
+}
+
+function optionalInt(key: string, fallback: number): number {
+    const raw = process.env[key];
+    if (!raw) return fallback;
+    const parsed = parseInt(raw, 10);
+    return Number.isNaN(parsed) ? fallback : parsed;
+}
+
+function optionalFloat(key: string, fallback: number): number {
+    const raw = process.env[key];
+    if (!raw) return fallback;
+    const parsed = parseFloat(raw);
+    return Number.isNaN(parsed) ? fallback : parsed;
+}
+
+// ─── Validated Config ────────────────────────────────────────────────────────
+
+/**
+ * Centralised, validated configuration.
+ *
+ * All environment variables are read and validated **once** at import time.
+ * If a required variable is missing, the process throws immediately —
+ * fail-fast instead of crashing deep in a service.
+ */
+export const config = Object.freeze({
+    // ── Connections ──────────────────────────────────────────────────────
+    MONGODB_URI: required('MONGODB_URI'),
+    REDIS_URL: optional('REDIS_URL', 'redis://localhost:6379'),
+    MONGO_POOL_SIZE: optionalInt('MONGO_POOL_SIZE', 100),
+
+    // ── API Keys ─────────────────────────────────────────────────────────
+    TMDB_API_KEY: required('TMDB_API_KEY'),
+    GOOGLE_API_KEY: required('GOOGLE_API_KEY'),
+    GOOGLE_CX_ID: required('GOOGLE_CX_ID'),
+
+    // ── AI Service ───────────────────────────────────────────────────────
+    AI_API_KEY: process.env.AI_API_KEY?.trim() || undefined,
+    AI_BASE_URL: optional('AI_BASE_URL', 'https://api.openai.com/v1'),
+    AI_MODEL: optional('AI_MODEL', 'gpt-4o-mini'),
+    AI_RATE_LIMIT_BURST: optionalInt('AI_RATE_LIMIT_BURST', 10),
+    AI_RATE_LIMIT_REFILL_RATE: optionalFloat('AI_RATE_LIMIT_REFILL_RATE', 3),
+
+    // ── Server ───────────────────────────────────────────────────────────
+    PORT: optionalInt('PORT', 3000),
+    NODE_ENV: optional('NODE_ENV', 'development'),
+    LOG_LEVEL: optional('LOG_LEVEL', 'info'),
+
+    // ── Engine ───────────────────────────────────────────────────────────
+    ENGINE_TIMEOUT_MS: optionalInt('ENGINE_TIMEOUT_MS', 15_000),
+    /** Maximum concurrent searches the engine will accept (0 = unlimited). */
+    MAX_CONCURRENT_SEARCHES: optionalInt('MAX_CONCURRENT_SEARCHES', 10),
+
+    // ── Cache ────────────────────────────────────────────────────────────
+    /** TTL in seconds for phrase cache entries in Redis (default: 24 hours). */
+    CACHE_TTL_SECONDS: optionalInt('CACHE_TTL_SECONDS', 86_400),
+});
+
+export type AppConfig = typeof config;
+
+logger.debug({ config: { ...config, AI_API_KEY: config.AI_API_KEY ? '***' : undefined } }, 'Configuration loaded');

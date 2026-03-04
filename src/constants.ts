@@ -1,0 +1,43 @@
+/**
+ * Application-wide constants.
+ *
+ * Extracted from inline magic numbers so they're easy to find, tune, and test.
+ */
+
+// ─── Search ──────────────────────────────────────────────────────────────────
+
+/** Maximum allowed length for a sanitised search query. */
+export const MAX_QUERY_LENGTH = 500;
+
+/** Maximum page size a client can request from the search API. */
+export const MAX_PAGE_SIZE = 100;
+
+/** Default page size if the client doesn't specify one. */
+export const DEFAULT_PAGE_SIZE = 20;
+
+// ─── Google Crawl ────────────────────────────────────────────────────────────
+
+/** Max concurrent page crawls per Google search response batch. */
+export const GOOGLE_CRAWL_CONCURRENCY = 5;
+
+/** Max characters of page text sent to the AI for classification. */
+export const AI_CLASSIFY_TEXT_LIMIT = 3_000;
+
+/** Max characters of page text kept by PageCrawler. */
+export const PAGE_CRAWLER_MAX_TEXT_LENGTH = 8_000;
+
+// ─── Retry ───────────────────────────────────────────────────────────────────
+
+/** Default maximum retries for `retryWithBackoff`. */
+export const DEFAULT_MAX_RETRIES = 5;
+
+/** Default base delay (ms) for exponential backoff. */
+export const DEFAULT_BASE_DELAY_MS = 1_000;
+
+// ─── Worker Pool ─────────────────────────────────────────────────────────────
+
+/** Maximum times a worker will be automatically respawned after a crash. */
+export const MAX_WORKER_RESPAWNS = 3;
+
+/** Maximum time (ms) a single worker task may run before being terminated. */
+export const WORKER_TASK_TIMEOUT_MS = 30_000;

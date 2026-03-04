@@ -1,0 +1,47 @@
+import { Schema } from 'mongoose';
+
+export const OrganizationSchema = new Schema({
+    name: String,
+    description: String,
+    image_url: String,
+    logo_url: String,
+    thumbnail_url: String,
+    founded_date: String,
+    founder: String,
+    founders: [String],
+    headquarters: String,
+    industry: String,
+    sector: String,
+    type: String,
+    employee_count: Number,
+    revenue: Number,
+    website_url: String,
+    phone: String,
+    email: String,
+    social_media: {
+        twitter: String,
+        linkedin: String,
+        facebook: String,
+    },
+    stock_ticker: String,
+    parent_company: String,
+});
+
+export const GovernmentEntitySchema = new Schema({
+    name: String,
+    description: String,
+    image_url: String,
+    logo_url: String,
+    entity_type: String,
+    parent_entity: String,
+    jurisdiction: String,
+    country: String,
+    head_of_entity: String,
+    established_date: String,
+    website_url: String,
+    phone: String,
+    address: String,
+    services: [String],
+    budget: Number,
+    employee_count: Number,
+});
