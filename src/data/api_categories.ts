@@ -29,7 +29,7 @@ const API_CATEGORIES: ApiCategories = [
                 _idProps: ['title', 'id', 'category', 'source'],
                 modulePath: '../wrappers/movies/tmdb/tmdb.js',
                 trustScore: { source: 9.0, tier: 'paid_community' },
-                endPointNames: ['searchMovie', 'searchTvShow', 'searchPeople'],
+                endPointNames: ['searchPeople'],
                 schemaMapper: [
                     { image_url: 'poster_path' },
                     { is_adult: 'adult' },

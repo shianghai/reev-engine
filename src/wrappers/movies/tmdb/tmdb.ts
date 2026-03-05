@@ -83,6 +83,7 @@ export default class Tmdb extends ApiWrapper {
     // ─── Internal error handler ──────────────────────────────────────────
 
     private handleTmdbError(error: { status_code?: number; status_message?: string }): void {
+        logger.error({ error }, 'TMDB API Error');
         if (!error.status_code) return;
 
         switch (error.status_code) {

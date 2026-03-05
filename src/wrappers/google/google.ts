@@ -135,6 +135,7 @@ export default class Google extends ApiWrapper {
     }
 
     private handleGoogleError(error: { error: { code: number; errors: Array<{ reason: string }> } }): void {
+        logger.error({ error }, 'Google API Error');
         switch (error.error.code) {
             case 400:
                 error.error.errors.forEach((element) => {
