@@ -19,7 +19,6 @@ export type CategoryKey =
 
 export interface AIServiceOptions {
     apiKey?: string;
-    baseUrl?: string;
     model?: string;
     timeout?: number;
     /** Maximum burst of concurrent AI API calls (default: 10). */

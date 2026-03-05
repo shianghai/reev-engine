@@ -1,4 +1,4 @@
-import axios, { type AxiosInstance } from 'axios';
+import Anthropic from '@anthropic-ai/sdk';
 import { getCategoryList, getCategoryFields, getCategoryKeys } from '../schemas/schema_registry.js';
 import logger from '../utils/logger.js';
 import { TokenBucket } from '../utils/rate_limiter.js';
@@ -22,34 +22,29 @@ import type {
 export default class AIService {
     private readonly apiKey: string | undefined;
     private readonly model: string;
-    private readonly client: AxiosInstance;
+    private readonly client: Anthropic;
+    private readonly maxTokens: number;
     private readonly _categoryList: Record<CategoryKey, string>;
     private readonly _categoryKeys: CategoryKey[];
     private readonly rateLimiter: TokenBucket;
 
     constructor(options: AIServiceOptions = {}) {
         this.apiKey = options.apiKey || config.AI_API_KEY;
-        const baseUrl = options.baseUrl || config.AI_BASE_URL;
         this.model = options.model || config.AI_MODEL;
-        const timeout = options.timeout ?? 30_000;
+        this.maxTokens = config.AI_MAX_TOKENS;
 
         // Token-bucket rate limiter to prevent overwhelming the AI API
         // during concurrent page crawling (e.g. 5 pages × 2 calls each).
-        const maxTokens = options.rateLimitBurst ?? config.AI_RATE_LIMIT_BURST;
+        const burstTokens = options.rateLimitBurst ?? config.AI_RATE_LIMIT_BURST;
         const refillRate = options.rateLimitRefillRate ?? config.AI_RATE_LIMIT_REFILL_RATE;
-        this.rateLimiter = new TokenBucket(maxTokens, refillRate);
+        this.rateLimiter = new TokenBucket(burstTokens, refillRate);
 
         if (!this.apiKey) {
             logger.warn('AIService: No AI_API_KEY provided. AI analysis will be skipped.');
         }
 
-        this.client = axios.create({
-            baseURL: baseUrl,
-            timeout,
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${this.apiKey}`,
-            },
+        this.client = new Anthropic({
+            apiKey: this.apiKey ?? '',
         });
 
         this._categoryList = getCategoryList();
@@ -211,20 +206,23 @@ Extract the "${params.category}" schema fields and AI context from this page.`;
         await this.rateLimiter.acquire();
 
         try {
-            const response = await this.client.post('/chat/completions', {
+            const response = await this.client.messages.create({
                 model: this.model,
+                system: systemPrompt,
                 messages: [
-                    { role: 'system', content: systemPrompt },
                     { role: 'user', content: userPrompt },
+                    // Prefill assistant with `{` to force JSON output
+                    { role: 'assistant', content: '{' },
                 ],
                 temperature: options.temperature ?? 0.1,
-                max_tokens: options.max_tokens ?? 800,
-                response_format: { type: 'json_object' },
+                max_tokens: options.max_tokens ?? this.maxTokens,
             });
 
-            return (response.data as {
-                choices?: Array<{ message?: { content?: string } }>;
-            })?.choices?.[0]?.message?.content ?? null;
+            const textBlock = response.content.find(b => b.type === 'text');
+            if (!textBlock || textBlock.type !== 'text') return null;
+
+            // Prepend the prefilled `{` back to reconstruct full JSON
+            return '{' + textBlock.text;
         } catch (error: unknown) {
             logger.error({ error: (error as Error).message }, 'AIService._chatCompletion failed');
             return null;

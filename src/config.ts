@@ -47,13 +47,13 @@ export const config = Object.freeze({
 
     // ── API Keys ─────────────────────────────────────────────────────────
     TMDB_API_KEY: required('TMDB_API_KEY'),
-    GOOGLE_API_KEY: required('GOOGLE_API_KEY'),
-    GOOGLE_CX_ID: required('GOOGLE_CX_ID'),
+    GOOGLE_API_KEY: required('GOOGLE_CUSTOM_SEARCH_API_KEY'),
+    //GOOGLE_CX_ID: required('GOOGLE_CX_ID'),
 
-    // ── AI Service ───────────────────────────────────────────────────────
+    // ── AI Service (Anthropic Claude) ────────────────────────────────────
     AI_API_KEY: process.env.AI_API_KEY?.trim() || undefined,
-    AI_BASE_URL: optional('AI_BASE_URL', 'https://api.openai.com/v1'),
-    AI_MODEL: optional('AI_MODEL', 'gpt-4o-mini'),
+    AI_MODEL: optional('AI_MODEL', 'claude-sonnet-4-20250514'),
+    AI_MAX_TOKENS: optionalInt('AI_MAX_TOKENS', 4096),
     AI_RATE_LIMIT_BURST: optionalInt('AI_RATE_LIMIT_BURST', 10),
     AI_RATE_LIMIT_REFILL_RATE: optionalFloat('AI_RATE_LIMIT_REFILL_RATE', 3),
 

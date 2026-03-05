@@ -35,7 +35,7 @@ export default class ReevEngine extends EventEmitter {
                 const numThreads = Math.min(api.endPointNames.length, os.cpus().length);
 
                 if (!this.apiWorkerPools[api.name]) {
-                    this.apiWorkerPools[api.name] = new WorkerPool(numThreads, '../processors/api_processor.js');
+                    this.apiWorkerPools[api.name] = new WorkerPool(numThreads, '../processors/api_processor.ts');
                 }
             }
         }

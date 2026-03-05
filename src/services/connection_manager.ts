@@ -51,7 +51,7 @@ export default class ConnectionManager {
         }
 
         await mongoose.connect(config.MONGODB_URI, {
-            maxPoolSize: config.MONGO_POOL_SIZE,
+            maxPoolSize: config.MONGO_POOL_SIZE
         });
 
         this.mongoReady = true;

@@ -2,7 +2,9 @@ import { AsyncResource } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath, URL } from 'node:url';
+import path from 'node:path';
 import logger from '../utils/logger.js';
+import { config } from '../config.js';
 import { MAX_WORKER_RESPAWNS, WORKER_TASK_TIMEOUT_MS } from '../constants.js';
 
 const kTaskInfo = Symbol('kTaskInfo');
@@ -79,10 +81,34 @@ export default class WorkerPool extends EventEmitter {
         });
     }
 
+    /**
+     * Creates a new Worker using the dev bootstrap (.mjs + tsx) or
+     * the compiled .js file in production.
+     */
+    private _createWorker(): RespawnableWorker {
+        const isDev = config.NODE_ENV === 'development';
+
+        if (isDev) {
+            // tsx remaps import.meta.url to dist/ so we must use process.cwd()
+            // to reliably locate the src/ bootstrap and worker files.
+            const bootstrapPath = path.resolve(process.cwd(), 'src/classes/worker_bootstrap.mjs');
+            // workerFile is relative to src/classes/ (e.g. '../processors/api_processor.ts')
+            const workerPath = path.resolve(process.cwd(), 'src/classes', this.workerFile);
+
+            return new Worker(bootstrapPath, {
+                workerData: { workerPath },
+                stderr: true,
+            }) as RespawnableWorker;
+        }
+
+        // Production: workers are compiled to .js by `tsc`.
+        const jsFile = this.workerFile.replace(/\.ts$/, '.js');
+        const workerPath = fileURLToPath(new URL(jsFile, import.meta.url));
+        return new Worker(workerPath, { stderr: true }) as RespawnableWorker;
+    }
+
     private addNewWorker(): void {
-        const worker: RespawnableWorker = new Worker(
-            fileURLToPath(new URL(this.workerFile, import.meta.url)),
-        );
+        const worker = this._createWorker();
         worker[kRespawnCount] = 0;
 
         this._attachListeners(worker);
@@ -112,15 +138,26 @@ export default class WorkerPool extends EventEmitter {
         });
 
         worker.on('error', (err: Error) => {
+            logger.error(
+                { threadId: worker.threadId, err: err.message, stack: err.stack },
+                'Worker thread error',
+            );
+
             if (worker[kTaskInfo]) {
                 worker[kTaskInfo].done(err, null);
                 worker[kTaskInfo] = null;
                 this.activeTasks--;
-            } else {
-                this.emit('error', err);
             }
             // Don't push back to freeWorkers — the exit handler will
             // fire next and handle respawn or cleanup.
+        });
+
+        // Capture stderr from the worker to surface the real error
+        worker.stderr?.on('data', (data: Buffer) => {
+            logger.error(
+                { threadId: worker.threadId },
+                `Worker stderr: ${data.toString().trimEnd()}`,
+            );
         });
 
         worker.on('exit', (code: number) => {
@@ -138,9 +175,7 @@ export default class WorkerPool extends EventEmitter {
                     'Worker exited unexpectedly — respawning',
                 );
 
-                const replacement: RespawnableWorker = new Worker(
-                    fileURLToPath(new URL(this.workerFile, import.meta.url)),
-                );
+                const replacement = this._createWorker();
                 replacement[kRespawnCount] = respawns + 1;
                 this._attachListeners(replacement);
                 this.workers.push(replacement);

@@ -269,7 +269,7 @@ export async function getPhraseCache(
             apiName,
             cachedPhrases: new Map<string, CachedPhrase>([
                 [searchPhrase, {
-                    totalPages: 0,
+                    totalPages: 1,
                     lastPageQueried: 0,
                     lastQueryDate: new Date(),
                 }],

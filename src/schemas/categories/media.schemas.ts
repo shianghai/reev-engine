@@ -75,7 +75,7 @@ export const ArtworkSchema = new Schema({
     dimensions: String,
     location: String,
     museum: String,
-    collection: String,
+    collection_name: String,
     url: String,
     is_public_domain: Boolean,
 });

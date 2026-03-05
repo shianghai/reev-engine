@@ -1,5 +1,4 @@
 import ApiWrapper from '../../../classes/api_wrapper.js';
-import { getSchemaData } from '../../../utils/schema_utils.js';
 import logger from '../../../utils/logger.js';
 import type { AxiosResponse } from 'axios';
 import type { SchemaMapperEntry } from '../../../types/config.js';
@@ -106,23 +105,23 @@ export default class Tmdb extends ApiWrapper {
 
     private async parseTmdbResponse(
         response: TmdbSearchResponse,
-        schemaMapper: SchemaMapperEntry[],
+        _schemaMapper: SchemaMapperEntry[],
     ): Promise<ParsedApiResponse | null> {
         if (!response.results || response.results.length === 0) return null;
 
-        const mapped = getSchemaData(
-            response.results as unknown as Record<string, unknown>,
-            schemaMapper,
-        );
-
+        // Enrich each result with full image URL and genre names,
+        // but do NOT run schema mapping here — that happens in buildReevItem.
         const result = await Promise.all(
-            (Array.isArray(mapped) ? mapped : [mapped]).map(async (resultObj: Record<string, unknown>) => {
-                // Append base image url to poster_url
-                const path = resultObj['poster_url'] as string | undefined;
-                resultObj['poster_url'] = 'https://image.tmdb.org/t/p/original/' + (path || '');
+            response.results.map(async (item) => {
+                const resultObj = item as unknown as Record<string, unknown>;
+                // Prepend base image url to poster_path (raw TMDB field)
+                const posterPath = resultObj['poster_path'] as string | undefined;
+                resultObj['poster_path'] = posterPath
+                    ? 'https://image.tmdb.org/t/p/original' + posterPath
+                    : null;
 
-                // Get actual movie genres from genre IDs
-                const genreIds = resultObj['genres'] as number[] | undefined;
+                // Resolve genre IDs to genre names (raw TMDB field: genre_ids)
+                const genreIds = resultObj['genre_ids'] as number[] | undefined;
                 if (genreIds && genreIds.length > 0) {
                     if (!this.genreCache) {
                         const genres = await this.getMovieGenres();
@@ -132,7 +131,7 @@ export default class Tmdb extends ApiWrapper {
                         }, {});
                     }
                     const genreMap = this.genreCache;
-                    resultObj['genres'] = genreIds.map((id) => genreMap[id]);
+                    resultObj['genre_ids'] = genreIds.map((id) => genreMap[id]);
                 }
                 return resultObj;
             }),

@@ -14,10 +14,18 @@ export default function createApp(ctx: AppContext): Application {
 
     // Middleware
     app.use(express.json({ limit: '1mb' }));
+
+    // Request logging
+    app.use((req, _res, next) => {
+        logger.info({ method: req.method, url: req.url }, 'Incoming request');
+        next();
+    });
+
     app.use(contextMiddleware(ctx));
 
     // Health check
     app.get('/health', (_req, res) => {
+        logger.info('Health check hit');
         const connMgr = ConnectionManager.getInstance();
         const status = connMgr.isMongoReady && connMgr.isRedisReady ? 'ok' : 'degraded';
         res.status(status === 'ok' ? 200 : 503).json({

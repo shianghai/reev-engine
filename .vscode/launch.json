@@ -1,0 +1,43 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "node",
+            "request": "launch",
+            "name": "Debug (tsx)",
+            "skipFiles": [
+                "<node_internals>/**",
+                "${workspaceFolder}/node_modules/**"
+            ],
+            "runtimeArgs": ["--import", "tsx"],
+            "program": "${workspaceFolder}/src/index.ts",
+            "env": {
+                "NODE_ENV": "development"
+            },
+            "resolveSourceMapLocations": [
+                "${workspaceFolder}/**",
+                "!**/node_modules/**"
+            ],
+            "sourceMaps": true,
+            "outputCapture": "std",
+            "console": "integratedTerminal",
+            "restart": false
+        },
+        {
+            "type": "node",
+            "request": "launch",
+            "name": "Debug (compiled)",
+            "skipFiles": [
+                "<node_internals>/**",
+                "${workspaceFolder}/node_modules/**"
+            ],
+            "program": "${workspaceFolder}/dist/index.js",
+            "preLaunchTask": "tsc: build - tsconfig.json",
+            "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+            "env": {
+                "NODE_ENV": "production"
+            },
+            "console": "integratedTerminal"
+        }
+    ]
+}

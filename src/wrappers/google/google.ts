@@ -3,7 +3,6 @@ import PageCrawler from '../../classes/page_crawler.js';
 import AIService from '../../services/ai_service.js';
 import logger from '../../utils/logger.js';
 import { GOOGLE_CRAWL_CONCURRENCY } from '../../constants.js';
-import { config } from '../../config.js';
 import type { AxiosResponse } from 'axios';
 import type {
     GoogleSearchResultItem,
@@ -64,8 +63,7 @@ export default class Google extends ApiWrapper {
     // ─── Internal search methods ─────────────────────────────────────────
 
     private async searchGoogle(page: number): Promise<AxiosResponse> {
-        const cxId = config.GOOGLE_CX_ID;
-        const url = `/customsearch/v1?c2coff=1&cx=${cxId}&key=${this.apiKey}&exactTerms=${encodeURIComponent(this.query)}&start=${page}`;
+        const url = `/customsearch/v1?c2coff=1key=${this.apiKey}&exactTerms=${encodeURIComponent(this.query)}&start=${page}`;
         return super.makeRequest(url);
     }
 
