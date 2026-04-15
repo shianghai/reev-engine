@@ -65,6 +65,14 @@ export interface WorkerTask {
     _idProps: string[];
     schemaMapper: SchemaMapperEntry[];
     trustScore: TrustScoreConfig;
+    /** Plugin config for GenericApiWrapper (if loaded from plugin system) */
+    pluginConfig?: import('../plugins/types.js').PluginManifest;
+    /** Endpoint config for GenericApiWrapper */
+    pluginEndpoint?: import('../plugins/types.js').PluginEndpoint;
+    /** Whether to persist results to the database. Default: true */
+    persist?: boolean;
+    /** Whether to stream intermediate results back to the main thread. Default: false */
+    stream?: boolean;
 }
 
 // ─── Environment ─────────────────────────────────────────────────────────────

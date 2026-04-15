@@ -2,7 +2,7 @@ import mongoose, { type Model } from 'mongoose';
 import ReevItemSchema from '../schemas/reev_item_schema.js';
 import ConnectionManager from './connection_manager.js';
 import logger from '../utils/logger.js';
-import type { ReevItem, PaginatedResponse } from '../types/engine.js';
+import type { ReevItem, PaginatedResponse, ScrollResponse } from '../types/engine.js';
 
 /**
  * Provides query methods against the reevitems MongoDB collection.
@@ -78,6 +78,47 @@ export default class DBService {
     async getItemById(id: string): Promise<ReevItem | null> {
         await this._ensureModel();
         return this.model!.findOne({ id }).lean().exec() as Promise<ReevItem | null>;
+    }
+
+    /**
+     * Cursor-based scrolling through results.
+     * Uses MongoDB _id for keyset pagination (no skip overhead).
+     */
+    async scrollItems({
+        searchPhrase,
+        cursor,
+        pageSize = 20,
+    }: {
+        searchPhrase: string;
+        cursor?: string;
+        pageSize?: number;
+    }): Promise<ScrollResponse<ReevItem>> {
+        await this._ensureModel();
+
+        const filter: Record<string, unknown> = {
+            searchPhrase: { $regex: searchPhrase, $options: 'i' },
+        };
+
+        if (cursor) {
+            filter['_id'] = { $lt: new mongoose.Types.ObjectId(cursor) };
+        }
+
+        // Fetch one extra to determine hasMore
+        const items = await this.model!
+            .find(filter)
+            .sort({ _id: -1 })
+            .limit(pageSize + 1)
+            .lean()
+            .exec() as (ReevItem & { _id: mongoose.Types.ObjectId })[];
+
+        const hasMore = items.length > pageSize;
+        if (hasMore) items.pop();
+
+        const nextCursor = hasMore && items.length > 0
+            ? items[items.length - 1]!._id.toString()
+            : null;
+
+        return { items: items as ReevItem[], nextCursor, hasMore };
     }
 
     private async _ensureModel(): Promise<void> {

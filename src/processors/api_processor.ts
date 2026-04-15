@@ -52,27 +52,50 @@ if (!isMainThread && parentPort) {
             trustScore,
         };
 
-        // Import api module dynamically — its default export is an ApiWrapper subclass
-        const apiModule = await import(modulePath) as {
-            default: new (apiKey: string, baseUrl: string, query: string) => ApiWrapper;
-        };
-        const WrapperClass = apiModule.default;
-        const wrapper = new WrapperClass(apiKey, baseUrl, query);
+        // Determine whether to use plugin-based GenericApiWrapper or legacy dynamic import
+        let wrapper: ApiWrapper;
+
+        if (task.pluginConfig && task.pluginEndpoint) {
+            const { default: GenericApiWrapper } = await import('../plugins/generic_wrapper.js');
+            wrapper = new GenericApiWrapper(apiKey, baseUrl, query, task.pluginEndpoint, task.pluginConfig);
+        } else {
+            // Legacy path: import api module dynamically — its default export is an ApiWrapper subclass
+            const apiModule = await import(modulePath) as {
+                default: new (apiKey: string, baseUrl: string, query: string) => ApiWrapper;
+            };
+            const WrapperClass = apiModule.default;
+            wrapper = new WrapperClass(apiKey, baseUrl, query);
+        }
+
+        const shouldPersist = task.persist !== false;
+        const shouldStream = task.stream === true;
 
         // Initialise worker-local connections (workers have their own V8 isolate)
-        const connMgr = ConnectionManager.getInstance();
-        await connMgr.init();
+        let phraseCacheInstance: PhraseCache | null = null;
 
-        // Initialise cache with shared Redis client
-        const phraseCacheInstance = new PhraseCache(query, endPointName, connMgr.getRedisClient());
+        if (shouldPersist) {
+            const connMgr = ConnectionManager.getInstance();
+            await connMgr.init();
+            phraseCacheInstance = new PhraseCache(query, endPointName, connMgr.getRedisClient());
+        }
 
-        // Response listener — parses, saves, then triggers next page via 'saved' event.
+        // Response listener — parses, saves (or streams), then triggers next page via 'saved' event.
         // Pagination continues until all pages are fetched or a stop signal arrives.
         async function responseListener(response: unknown): Promise<void> {
             if (!response) return;
 
             const data = await wrapper.parseResponse(response, schemaMapper);
             if (!data) return;
+
+            if (!shouldPersist) {
+                // Stream results back to main thread without saving to DB
+                parentPort!.postMessage({ type: 'results', data: data.results });
+                const nextPage = wrapper.getNextPage(response);
+                if (nextPage > 0 && data.currentPage <= data.totalPages) {
+                    endPointHandler.emit('saved', nextPage, data.totalPages);
+                }
+                return;
+            }
 
             try {
                 const result = await saveResponse(
@@ -81,9 +104,14 @@ if (!isMainThread && parentPort) {
                     null,
                     _idProps,
                     dbItemProps,
-                    phraseCacheInstance,
+                    phraseCacheInstance!,
                     schemaMapper,
                 );
+
+                // Stream results back to main thread in addition to saving
+                if (shouldStream) {
+                    parentPort!.postMessage({ type: 'results', data: data.results });
+                }
 
                 if (result?.current_page && result.current_page <= result.total_pages) {
                     const nextPage = wrapper.getNextPage(response);
@@ -110,9 +138,14 @@ if (!isMainThread && parentPort) {
         );
 
         try {
-            const cache = await getPhraseCache(phraseCacheInstance, endPointName, apiName, query);
-            const lastPageQueried = cache?.cachedPhrases.get(query)?.lastPageQueried ?? 0;
-            const totalPages = cache?.cachedPhrases.get(query)?.totalPages ?? 5;
+            let lastPageQueried = 0;
+            let totalPages = 5;
+
+            if (shouldPersist && phraseCacheInstance) {
+                const cache = await getPhraseCache(phraseCacheInstance, endPointName, apiName, query);
+                lastPageQueried = cache?.cachedPhrases.get(query)?.lastPageQueried ?? 0;
+                totalPages = cache?.cachedPhrases.get(query)?.totalPages ?? 5;
+            }
 
             workerLog.debug({ lastPageQueried, totalPages }, 'Cache state');
 

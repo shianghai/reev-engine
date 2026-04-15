@@ -5,21 +5,17 @@
             "type": "node",
             "request": "launch",
             "name": "Debug (tsx)",
+            "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/tsx",
+            "program": "${workspaceFolder}/src/index.ts",
             "skipFiles": [
                 "<node_internals>/**",
                 "${workspaceFolder}/node_modules/**"
             ],
-            "runtimeArgs": ["--import", "tsx"],
-            "program": "${workspaceFolder}/src/index.ts",
             "env": {
                 "NODE_ENV": "development"
             },
-            "resolveSourceMapLocations": [
-                "${workspaceFolder}/**",
-                "!**/node_modules/**"
-            ],
             "sourceMaps": true,
-            "outputCapture": "std",
+            "autoAttachChildProcesses": true,
             "console": "integratedTerminal",
             "restart": false
         },
@@ -34,6 +30,8 @@
             "program": "${workspaceFolder}/dist/index.js",
             "preLaunchTask": "tsc: build - tsconfig.json",
             "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+            "sourceMaps": true,
+            "autoAttachChildProcesses": true,
             "env": {
                 "NODE_ENV": "production"
             },

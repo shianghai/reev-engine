@@ -45,12 +45,15 @@ import {
     GoogleSchema,
 } from './categories/index.js';
 import type { CategoryKey } from '../types/ai.js';
+import logger from '../utils/logger.js';
 
 // ─── Registry Entry ──────────────────────────────────────────────────────────
 
 interface SchemaRegistryEntry {
     schema: Schema;
     description: string;
+    /** Whether this entry was loaded from a plugin (vs built-in) */
+    dynamic?: boolean;
 }
 
 // ─── Schema Registry ─────────────────────────────────────────────────────────
@@ -156,6 +159,64 @@ export function getCategoryFields(categoryKey: CategoryKey): Record<string, stri
  */
 export function getCategoryKeys(): CategoryKey[] {
     return Object.keys(schemaRegistry) as CategoryKey[];
+}
+
+// ─── Dynamic Registration ────────────────────────────────────────────────────
+
+/**
+ * Register a schema at runtime (used by the plugin system).
+ * Will not overwrite built-in schemas.
+ */
+export function registerSchema(key: string, schema: Schema, description: string): boolean {
+    if (schemaRegistry[key] && !schemaRegistry[key].dynamic) {
+        logger.warn({ key }, 'Cannot overwrite built-in schema');
+        return false;
+    }
+    schemaRegistry[key] = { schema, description, dynamic: true };
+    logger.debug({ key }, 'Schema registered dynamically');
+    return true;
+}
+
+/**
+ * Unregister a dynamically-loaded schema.
+ * Built-in schemas cannot be unregistered.
+ */
+export function unregisterSchema(key: string): boolean {
+    const entry = schemaRegistry[key];
+    if (!entry) return false;
+    if (!entry.dynamic) {
+        logger.warn({ key }, 'Cannot unregister built-in schema');
+        return false;
+    }
+    delete schemaRegistry[key];
+    logger.debug({ key }, 'Schema unregistered');
+    return true;
+}
+
+/**
+ * Remove all dynamically-loaded schemas (preserves built-ins).
+ */
+export function clearDynamicSchemas(): void {
+    for (const key of Object.keys(schemaRegistry)) {
+        if (schemaRegistry[key]?.dynamic) {
+            delete schemaRegistry[key];
+        }
+    }
+    logger.debug('All dynamic schemas cleared');
+}
+
+/**
+ * Check if a schema key is registered.
+ */
+export function isRegistered(key: string): boolean {
+    return key in schemaRegistry;
+}
+
+/**
+ * Runtime validation: check if a string is a valid registered category key.
+ */
+export function isValidCategoryKey(key: string): boolean {
+    return key in schemaRegistry;
 }
 
 export default schemaRegistry;

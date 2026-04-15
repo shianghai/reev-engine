@@ -1,0 +1,149 @@
+name: golly
+displayName: Golly Express Concierge
+version: 1.0.0
+enabled: true
+
+auth:
+  type: bearer
+  envVar: GOLLY_ACCESS_TOKEN
+
+behavior:
+  type: standard
+
+baseUrl: https://golly.live
+
+trustScore:
+  source: 8.0
+  tier: paid_structured
+
+idProps: [title, external_id, platform.name, source]
+
+persist: false
+
+endpoints:
+  - name: searchProducts
+    path: /user/v2/concierge/search
+    method: GET
+    params:
+      platform: all
+      limit: "20"
+    searchParam: q
+    transformer: gollyTransformer
+    pagination:
+      type: page
+      param: page
+      responsePaths:
+        results: [data, items]
+        totalPages: [data, pagination, total_pages]
+        currentPage: [data, pagination, page]
+        totalResults: [data, pagination, total_items]
+    schemaMapper:
+      - title: title
+      - external_id: external_id
+      - image_url: image_url
+      - url: product_url
+      - price: price
+      - original_price: original_price
+      - currency: currency
+      - discount_percent: discount_percent
+      - condition: condition
+      - seller_name: seller_name
+      - rating: rating
+      - review_count: review_count
+      - is_free_shipping: is_free_shipping
+      - platform_name: [platform, name]
+      - platform_logo_url: [platform, logo_url]
+      - warehouse_arrival: [get_it_by, warehouse_arrival, display_text]
+      - customer_delivery: [get_it_by, customer_delivery, display_text]
+
+  - name: searchProductsAmazon
+    path: /user/v2/concierge/search
+    method: GET
+    params:
+      platform: amazon
+      limit: "20"
+    searchParam: q
+    transformer: gollyTransformer
+    pagination:
+      type: page
+      param: page
+      responsePaths:
+        results: [data, items]
+        totalPages: [data, pagination, total_pages]
+        currentPage: [data, pagination, page]
+        totalResults: [data, pagination, total_items]
+    schemaMapper:
+      - title: title
+      - external_id: external_id
+      - image_url: image_url
+      - url: product_url
+      - price: price
+      - original_price: original_price
+      - currency: currency
+      - discount_percent: discount_percent
+      - condition: condition
+      - seller_name: seller_name
+      - rating: rating
+      - review_count: review_count
+      - is_free_shipping: is_free_shipping
+      - platform_name: [platform, name]
+      - platform_logo_url: [platform, logo_url]
+      - warehouse_arrival: [get_it_by, warehouse_arrival, display_text]
+      - customer_delivery: [get_it_by, customer_delivery, display_text]
+
+  - name: searchProductsEbay
+    path: /user/v2/concierge/search
+    method: GET
+    params:
+      platform: ebay
+      limit: "20"
+    searchParam: q
+    transformer: gollyTransformer
+    pagination:
+      type: page
+      param: page
+      responsePaths:
+        results: [data, items]
+        totalPages: [data, pagination, total_pages]
+        currentPage: [data, pagination, page]
+        totalResults: [data, pagination, total_items]
+    schemaMapper:
+      - title: title
+      - external_id: external_id
+      - image_url: image_url
+      - url: product_url
+      - price: price
+      - original_price: original_price
+      - currency: currency
+      - discount_percent: discount_percent
+      - condition: condition
+      - seller_name: seller_name
+      - rating: rating
+      - review_count: review_count
+      - is_free_shipping: is_free_shipping
+      - platform_name: [platform, name]
+      - platform_logo_url: [platform, logo_url]
+      - warehouse_arrival: [get_it_by, warehouse_arrival, display_text]
+      - customer_delivery: [get_it_by, customer_delivery, display_text]
+
+schemas:
+  - key: concierge_product
+    description: "Products from online shopping platforms available for concierge purchase and international shipping"
+    fields:
+      title: String
+      external_id: String
+      image_url: String
+      url: String
+      price: Number
+      original_price: Number
+      currency: String
+      discount_percent: Number
+      condition: String
+      seller_name: String
+      rating: Number
+      review_count: Number
+      is_free_shipping: Boolean
+      platform_name: String
+      platform_logo_url: String
+      warehouse_arrival: String
+      customer_delivery: String

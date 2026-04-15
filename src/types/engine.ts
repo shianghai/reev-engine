@@ -46,11 +46,19 @@ export interface SearchCompleteEvent {
     errors: SearchErrorEvent[];
 }
 
+export interface SearchDataEvent {
+    searchId: string;
+    apiName: string;
+    endPointName: string;
+    items: Record<string, unknown>[];
+}
+
 export type EngineEventMap = {
     'search:started': [SearchStartedEvent];
     'search:result': [SearchResultEvent];
     'search:error': [SearchErrorEvent];
     'search:complete': [SearchCompleteEvent];
+    'search:data': [SearchDataEvent];
 };
 
 // ─── Database Items ──────────────────────────────────────────────────────────
@@ -88,6 +96,14 @@ export interface ParsedApiResponse {
     results: Record<string, unknown>[];
     currentPage: number;
     totalPages: number;
+}
+
+// ─── Scroll ──────────────────────────────────────────────────────────────────
+
+export interface ScrollResponse<T> {
+    items: T[];
+    nextCursor: string | null;
+    hasMore: boolean;
 }
 
 // ─── Cache ───────────────────────────────────────────────────────────────────

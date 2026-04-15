@@ -45,9 +45,9 @@ export const config = Object.freeze({
     REDIS_URL: optional('REDIS_URL', 'redis://localhost:6379'),
     MONGO_POOL_SIZE: optionalInt('MONGO_POOL_SIZE', 100),
 
-    // ── API Keys ─────────────────────────────────────────────────────────
-    TMDB_API_KEY: required('TMDB_API_KEY'),
-    GOOGLE_API_KEY: required('GOOGLE_CUSTOM_SEARCH_API_KEY'),
+    // ── API Keys (legacy — plugins manage their own auth via env vars) ──
+    TMDB_API_KEY: optional('TMDB_API_KEY', ''),
+    GOOGLE_API_KEY: optional('GOOGLE_CUSTOM_SEARCH_API_KEY', ''),
     //GOOGLE_CX_ID: required('GOOGLE_CX_ID'),
 
     // ── AI Service (Anthropic Claude) ────────────────────────────────────
@@ -70,7 +70,11 @@ export const config = Object.freeze({
     // ── Cache ────────────────────────────────────────────────────────────
     /** TTL in seconds for phrase cache entries in Redis (default: 24 hours). */
     CACHE_TTL_SECONDS: optionalInt('CACHE_TTL_SECONDS', 86_400),
-});
+    // ── Plugins ────────────────────────────────────────────────────────
+    /** Directory containing plugin YAML manifests (default: ./plugins). */
+    PLUGINS_DIR: optional('PLUGINS_DIR', './plugins'),
+    /** Enable hot-reloading of plugins on file change (default: true). */
+    PLUGINS_HOT_RELOAD: optional('PLUGINS_HOT_RELOAD', 'true') === 'true',});
 
 export type AppConfig = typeof config;
 

@@ -1,0 +1,59 @@
+name: google
+displayName: Google Custom Search
+version: 1.0.0
+enabled: true
+
+auth:
+  type: query_param
+  paramName: key
+  envVar: GOOGLE_CUSTOM_SEARCH_API_KEY
+
+baseUrl: https://customsearch.googleapis.com
+
+trustScore:
+  source: 7.0
+  tier: free_structured
+  aiEnriched: 8.0
+
+idProps: [title, url, source]
+
+persist: true
+
+behavior:
+  type: ai_enriched
+  crawl:
+    enabled: true
+    concurrency: 5
+  imageUrlFallback:
+    sourcePath: [pagemap, cse_image, "0", src]
+    fallbackFromMeta: ogImage
+
+endpoints:
+  - name: searchGoogle
+    path: /customsearch/v1
+    method: GET
+    params:
+      c2coff: "1"
+    searchParam: exactTerms
+    transformer: schemaMapper
+    pagination:
+      type: offset
+      param: start
+      responsePaths:
+        results: items
+        totalResults: [queries, request, "0", totalResults]
+        nextPage: [queries, nextPage, "0", startIndex]
+      itemsPerPage: 10
+      maxPages: 10
+      totalResultsType: string
+    schemaMapper:
+      - image_url: [pagemap, cse_image, src]
+      - description: snippet
+      - title: title
+      - has_video: video
+      - thumbnail_url: [pagemap, cse_thumbnail, src]
+      - video_url: [videoobject, url]
+      - display_url: displayLink
+      - url: link
+
+schemas: []

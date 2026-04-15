@@ -4,16 +4,12 @@
 
 // ─── Category Keys ───────────────────────────────────────────────────────────
 
-export type CategoryKey =
-    | 'movie' | 'tv_show' | 'music' | 'podcast' | 'video_game' | 'book'
-    | 'anime' | 'person' | 'place' | 'country' | 'organization' | 'product'
-    | 'recipe' | 'restaurant' | 'news_article' | 'course' | 'academic_paper'
-    | 'medical_condition' | 'drug' | 'sport_event' | 'athlete' | 'event'
-    | 'animal' | 'plant' | 'chemical_element' | 'software' | 'hardware'
-    | 'vehicle' | 'real_estate' | 'job_listing' | 'stock' | 'cryptocurrency'
-    | 'hotel' | 'flight' | 'tourist_attraction' | 'fashion_item' | 'artwork'
-    | 'legal_document' | 'government_entity' | 'weather'
-    | 'social_media_profile' | 'social_media_post' | 'google';
+/**
+ * Category key for schema classification.
+ * Now a plain string to support dynamically registered plugin categories.
+ * Runtime validation is handled via `isValidCategoryKey()` in schema_registry.
+ */
+export type CategoryKey = string;
 
 // ─── AI Service Options ─────────────────────────────────────────────────────
 

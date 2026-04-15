@@ -1,0 +1,163 @@
+/**
+ * TypeScript interfaces for YAML-based plugin manifests.
+ */
+
+import type { TrustTier } from '../types/config.js';
+
+// ─── Auth ────────────────────────────────────────────────────────────────────
+
+export type PluginAuthType = 'query_param' | 'bearer' | 'header' | 'basic' | 'oauth2' | 'none';
+
+export interface PluginOAuth2Config {
+    grantType: 'client_credentials' | 'authorization_code';
+    tokenUrl: string;
+    clientIdEnvVar: string;
+    clientSecretEnvVar: string;
+    scopes?: string[];
+    /** Required for authorization_code grant */
+    authorizationUrl?: string;
+    /** Required for authorization_code grant */
+    redirectUri?: string;
+    /** Required for authorization_code grant — env var holding the persisted refresh token */
+    refreshTokenEnvVar?: string;
+}
+
+export interface PluginBasicAuthConfig {
+    usernameEnvVar: string;
+    passwordEnvVar: string;
+}
+
+export interface PluginAuth {
+    type: PluginAuthType;
+    /** For query_param / bearer / header */
+    paramName?: string;
+    /** For query_param / bearer / header — env var holding the key */
+    envVar?: string;
+    /** For oauth2 */
+    oauth2?: PluginOAuth2Config;
+    /** For basic */
+    basic?: PluginBasicAuthConfig;
+}
+
+// ─── Trust Score ─────────────────────────────────────────────────────────────
+
+export interface PluginTrustScore {
+    source: number;
+    tier: TrustTier | string;
+    aiEnriched?: number;
+}
+
+// ─── Lookups ─────────────────────────────────────────────────────────────────
+
+export interface PluginLookup {
+    path: string;
+    params?: Record<string, string>;
+    responsePath: string | string[];
+    keyField: string;
+    valueField: string;
+}
+
+// ─── Pagination ──────────────────────────────────────────────────────────────
+
+export type PaginationType = 'page' | 'offset' | 'cursor';
+
+export interface PluginPagination {
+    type: PaginationType;
+    param: string;
+    responsePaths: {
+        results: string | string[];
+        totalPages?: string | string[];
+        totalResults?: string | string[];
+        currentPage?: string | string[];
+        nextPage?: string | string[];
+        cursor?: string | string[];
+    };
+    itemsPerPage?: number;
+    maxPages?: number;
+    totalResultsType?: 'string' | 'number';
+}
+
+// ─── Field Transforms ────────────────────────────────────────────────────────
+
+export type PluginFieldTransformType = 'prefix' | 'lookup_map';
+
+export interface PluginFieldTransform {
+    type: PluginFieldTransformType;
+    value?: string;
+    lookup?: string;
+}
+
+// ─── Schema Mapper Entry ─────────────────────────────────────────────────────
+
+export type PluginSchemaMapperEntry = Record<string, string | string[]>;
+
+// ─── Transformer ─────────────────────────────────────────────────────────────
+
+/**
+ * Custom transformer function signature.
+ * Receives the raw items array and returns the transformed array.
+ */
+export type PluginTransformerFn = (items: Record<string, unknown>[]) => Record<string, unknown>[] | Promise<Record<string, unknown>[]>;
+
+// ─── Endpoint ────────────────────────────────────────────────────────────────
+
+export interface PluginEndpoint {
+    name: string;
+    path: string;
+    method: 'GET' | 'POST';
+    params?: Record<string, string>;
+    searchParam: string;
+    pagination: PluginPagination;
+    fieldTransforms?: Record<string, PluginFieldTransform>;
+    schemaMapper?: PluginSchemaMapperEntry[];
+    /**
+     * Transformer to use for response processing.
+     * - "schemaMapper" (default): uses the built-in schemaMapper + fieldTransforms pipeline
+     * - Any other string: loads a custom .mjs transformer file from the plugin directory
+     */
+    transformer?: string;
+}
+
+// ─── Schema ──────────────────────────────────────────────────────────────────
+
+export type PluginSchemaFieldType = 'String' | 'Number' | 'Boolean' | 'Date' | '[String]' | '[Number]';
+
+export interface PluginSchema {
+    key: string;
+    description: string;
+    fields: Record<string, PluginSchemaFieldType | string>;
+}
+
+// ─── Behavior (AI enrichment) ────────────────────────────────────────────────
+
+export interface PluginBehavior {
+    type: 'standard' | 'ai_enriched';
+    crawl?: {
+        enabled: boolean;
+        concurrency?: number;
+    };
+    imageUrlFallback?: {
+        sourcePath: string[];
+        fallbackFromMeta: string;
+    };
+}
+
+// ─── Plugin Manifest ─────────────────────────────────────────────────────────
+
+export interface PluginManifest {
+    name: string;
+    displayName: string;
+    version: string;
+    /** Whether this plugin is enabled. Default: true */
+    enabled?: boolean;
+    auth: PluginAuth;
+    baseUrl: string;
+    trustScore: PluginTrustScore;
+    idProps: string[];
+    /** Whether to persist search results to the database. Default: true */
+    persist?: boolean;
+    lookups?: Record<string, PluginLookup>;
+    behavior?: PluginBehavior;
+    endpoints: PluginEndpoint[];
+    schemas: PluginSchema[];
+}
