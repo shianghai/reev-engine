@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
-import type ReevEngine from '../../engine/reev_engine.js';
-import type DBService from '../../services/db_service.js';
+import type DBService from '../../commons/services/db_service.js';
+import type { SearchPublisher } from '../publisher/search_publisher.js';
+import type { SearchEventBus } from '../../commons/services/search_event_bus.js';
 
 /**
  * Typed application context available on every request.
@@ -9,8 +10,9 @@ import type DBService from '../../services/db_service.js';
  * pattern with a compile-time-safe `req.ctx` property.
  */
 export interface AppContext {
-    engine: ReevEngine;
     dbService: DBService;
+    searchPublisher: SearchPublisher;
+    eventBus: SearchEventBus;
 }
 
 /**

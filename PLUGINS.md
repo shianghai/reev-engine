@@ -9,6 +9,7 @@
 1. [Quick Start](#1-quick-start)
 2. [Plugin Directory Structure](#2-plugin-directory-structure)
 3. [Manifest Reference](#3-manifest-reference)
+    - [Environment Variable Placeholders](#environment-variable-placeholders)
 4. [Authentication](#4-authentication)
 5. [Endpoints & Pagination](#5-endpoints--pagination)
 6. [Field Transforms & Lookups](#6-field-transforms--lookups)
@@ -136,6 +137,37 @@ trustScore:
 ```
 
 The blended trust score combines `source` and `aiEnriched` with relevance and quality modifiers, clamped to `[0, 10]`.
+
+### Environment Variable Placeholders
+
+Anywhere in the manifest you can reference an environment variable using the
+`${{env.VAR_NAME}}` syntax. The placeholder is substituted at plugin-load time
+with `process.env.VAR_NAME`. This works in any string field — endpoint `params`,
+`path`, header values, `lookups`, etc.
+
+```yaml
+endpoints:
+  - name: searchGoogle
+    path: /customsearch/v1
+    params:
+      cx: ${{env.GOOGLE_CUSTOM_SEARCH_ENGINE_ID}}   # resolved from process.env
+      c2coff: "1"
+```
+
+Rules:
+
+- Placeholder grammar: `${{env.NAME}}` (case-insensitive `env`, whitespace
+  inside the braces is allowed).
+- Names must match `[A-Z0-9_]+`.
+- If a referenced env var is missing, the plugin is **disabled at load time**
+  with reason `Missing env vars: …`, just like a missing `auth.envVar`.
+- Other placeholder namespaces (e.g. `${{auth}}`) are **not** touched by this
+  pass — they are reserved for runtime substitution by the request builder
+  (auth params are merged into every request automatically; you do not need
+  to repeat them in `params`).
+- Resolution is recursive: arrays and nested objects are walked.
+- Resolution happens **once at load time**, not per request, so there is no
+  runtime cost.
 
 ---
 

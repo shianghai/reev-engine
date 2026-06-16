@@ -5,15 +5,15 @@ import type { AppContext } from '../middleware/context.js';
 
 // ─── Mocks ───────────────────────────────────────────────────────────────────
 
-// Mock config before it tries to read env vars
-vi.mock('../../config.js', () => ({
+vi.mock('../../commons/config.js', () => ({
     config: {
         ENGINE_TIMEOUT_MS: 10_000,
+        SEARCH_WAIT_MS: 50,
+        RABBITMQ_SEARCH_QUEUE: 'reev.search.requests',
     },
 }));
 
-// Mock ConnectionManager for health check
-vi.mock('../../services/connection_manager.js', () => ({
+vi.mock('../../commons/services/connection_manager.js', () => ({
     default: {
         getInstance: () => ({
             isMongoReady: true,
@@ -22,44 +22,53 @@ vi.mock('../../services/connection_manager.js', () => ({
     },
 }));
 
-// Suppress logger
-vi.mock('../../utils/logger.js', () => ({
+vi.mock('../../commons/utils/logger.js', () => ({
     default: {
         debug: vi.fn(),
         info: vi.fn(),
         warn: vi.fn(),
         error: vi.fn(),
+        fatal: vi.fn(),
     },
 }));
 
 function createMockCtx(overrides: Partial<{
-    searchResult: { searchId: string; totalTasks: number };
+    searchId: string;
     searchItems: Record<string, unknown>;
+    fastPath: boolean;
 }> = {}): AppContext {
     const {
-        searchResult = { searchId: 'abc-123', totalTasks: 2 },
+        searchId = 'abc-123',
         searchItems = { items: [], total: 0, page: 1, pageSize: 20, totalPages: 0 },
+        fastPath = true,
     } = overrides;
-
-    const engine = {
-        search: vi.fn().mockResolvedValue(searchResult),
-        on: vi.fn((_event: string, cb: (evt: unknown) => void) => {
-            // Simulate immediate search:complete
-            setTimeout(() => cb({
-                searchId: searchResult.searchId,
-                results: [],
-                errors: [],
-            }), 5);
-        }),
-        removeListener: vi.fn(),
-        stopSearch: vi.fn(),
-    };
 
     const dbService = {
         searchItems: vi.fn().mockResolvedValue(searchItems),
     };
 
-    return { engine, dbService } as unknown as AppContext;
+    const searchPublisher = {
+        publish: vi.fn().mockImplementation(() => ({
+            searchId,
+            query: 'mock',
+            stream: false,
+            publishedAt: Date.now(),
+        })),
+    };
+
+    const eventBus = {
+        init: vi.fn().mockResolvedValue(undefined),
+        publish: vi.fn().mockResolvedValue(undefined),
+        subscribe: vi.fn().mockImplementation(async (_id: string, handler: (evt: unknown) => void) => {
+            if (fastPath) {
+                // Simulate the consumer publishing a `saved` event almost immediately.
+                setTimeout(() => handler({ type: 'saved', searchId, payload: { count: 1 } }), 5);
+            }
+            return async () => undefined;
+        }),
+    };
+
+    return { dbService, searchPublisher, eventBus } as unknown as AppContext;
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -84,24 +93,16 @@ describe('GET /api/search', () => {
         expect(res.status).toBe(400);
     });
 
-    it('returns 200 with valid query', async () => {
+    it('publishes to RabbitMQ and returns 200 with valid query', async () => {
         const app = createApp(ctx);
         const res = await request(app).get('/api/search?q=the+matrix');
         expect(res.status).toBe(200);
         expect(res.body).toHaveProperty('searchId', 'abc-123');
         expect(res.body).toHaveProperty('query', 'the matrix');
-        expect(res.body).toHaveProperty('totalTasks', 2);
-        expect(res.body).toHaveProperty('errorCount');
         expect(res.body).toHaveProperty('results');
-    });
 
-    it('returns immediately when totalTasks is 0', async () => {
-        ctx = createMockCtx({ searchResult: { searchId: 'no-tasks', totalTasks: 0 } });
-        const app = createApp(ctx);
-        const res = await request(app).get('/api/search?q=nothing');
-        expect(res.status).toBe(200);
-        expect(res.body.totalTasks).toBe(0);
-        expect(res.body.results).toEqual({ items: [], total: 0, page: 1, pageSize: 20, totalPages: 0 });
+        const publisher = ctx.searchPublisher as unknown as { publish: ReturnType<typeof vi.fn> };
+        expect(publisher.publish).toHaveBeenCalledWith('the matrix');
     });
 
     it('defaults page=1 and pageSize=20', async () => {

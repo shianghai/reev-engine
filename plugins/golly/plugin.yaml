@@ -23,6 +23,7 @@ persist: false
 endpoints:
   - name: searchProducts
     path: /user/v2/concierge/search
+    category: product
     method: GET
     params:
       platform: all
@@ -57,6 +58,7 @@ endpoints:
       - customer_delivery: [get_it_by, customer_delivery, display_text]
 
   - name: searchProductsAmazon
+    category: product
     path: /user/v2/concierge/search
     method: GET
     params:
@@ -92,6 +94,7 @@ endpoints:
       - customer_delivery: [get_it_by, customer_delivery, display_text]
 
   - name: searchProductsEbay
+    category: product
     path: /user/v2/concierge/search
     method: GET
     params:

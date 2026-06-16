@@ -1,25 +1,24 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { SearchDataEvent, SearchErrorEvent, SearchCompleteEvent } from '../../types/engine.js';
-import { sanitizeSearchQuery } from '../../utils/sanitize.js';
+import { sanitizeSearchQuery } from '../../commons/utils/sanitize.js';
+import logger from '../../commons/utils/logger.js';
+import type { SearchBusEvent } from '../../commons/services/search_event_bus.js';
 
 /**
  * GET /api/search/stream?q=<query>
  *
- * Server-Sent Events endpoint that streams search results in real time.
- * Each page of results from each plugin is pushed as an SSE `data` event
- * as soon as it arrives from the worker threads.
+ * Server-Sent Events endpoint. Publishes a streaming search task to the
+ * consumer over RabbitMQ, then subscribes to the per-search Redis pub/sub
+ * channel and forwards `data` / `error` / `complete` events to the client.
  *
- * Event types:
+ * Event types written to the SSE stream:
+ *   - `started`  — initial event containing the searchId
  *   - `data`     — array of result items from one API page
  *   - `error`    — a task-level error from one API endpoint
  *   - `complete` — all tasks finished, stream ends
- *
- * The client can abort by closing the connection (EventSource.close()),
- * which triggers `stopSearch` to halt all remaining worker pagination.
  */
 export async function streamHandler(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-        const { engine } = req.ctx;
+        const { searchPublisher, eventBus } = req.ctx;
 
         const query = sanitizeSearchQuery(req.query['q'] as string | undefined);
         if (!query) {
@@ -27,26 +26,15 @@ export async function streamHandler(req: Request, res: Response, next: NextFunct
             return;
         }
 
-        // Dispatch the streaming search
-        let searchId: string;
-        let totalTasks: number;
-        try {
-            ({ searchId, totalTasks } = await engine.searchStream(query));
-        } catch (err: unknown) {
-            const msg = (err as Error).message || '';
-            if (msg.includes('Too many concurrent searches')) {
-                res.status(429).json({ error: msg });
-                return;
-            }
-            throw err;
-        }
+        // 1. Publish the streaming search task to RabbitMQ.
+        const { searchId } = searchPublisher.publish(query, { stream: true });
 
-        // ── SSE headers ──
+        // 2. SSE headers.
         res.writeHead(200, {
             'Content-Type': 'text/event-stream',
             'Cache-Control': 'no-cache',
             'Connection': 'keep-alive',
-            'X-Accel-Buffering': 'no', // Disable nginx buffering
+            'X-Accel-Buffering': 'no',
         });
         res.flushHeaders();
         req.socket.setNoDelay(true);
@@ -60,63 +48,50 @@ export async function streamHandler(req: Request, res: Response, next: NextFunct
             res.write(`event: ${event}\nid: ${eventId}\ndata: ${JSON.stringify(data)}\n\n`);
         };
 
-        // Send initial started event
-        writeSse('started', { searchId, query, totalTasks });
+        writeSse('started', { searchId, query });
 
-        if (totalTasks === 0) {
-            writeSse('complete', { searchId, query, totalTasks: 0, errorCount: 0 });
+        // 3. Subscribe to cross-process events for this searchId.
+        let unsubscribe: (() => Promise<void>) | null = null;
+        const cleanup = async (): Promise<void> => {
+            if (closed) return;
+            closed = true;
+            if (unsubscribe) {
+                try { await unsubscribe(); } catch (err) {
+                    logger.debug({ err }, 'stream: unsubscribe error');
+                }
+            }
+        };
+
+        const handler = (evt: SearchBusEvent): void => {
+            if (evt.searchId !== searchId) return;
+            switch (evt.type) {
+                case 'data':
+                    writeSse('data', evt.payload);
+                    break;
+                case 'error':
+                    writeSse('error', evt.payload);
+                    break;
+                case 'complete':
+                    writeSse('complete', evt.payload);
+                    void cleanup().then(() => res.end());
+                    break;
+                default:
+                    break;
+            }
+        };
+
+        try {
+            unsubscribe = await eventBus.subscribe(searchId, handler);
+        } catch (err) {
+            logger.error({ err, searchId }, 'stream: failed to subscribe to event bus');
+            writeSse('error', { error: 'event bus unavailable' });
             res.end();
             return;
         }
 
-        // ── Event listeners scoped to this searchId ──
-
-        const onData = (evt: SearchDataEvent): void => {
-            if (evt.searchId !== searchId) return;
-            writeSse('data', {
-                apiName: evt.apiName,
-                endPointName: evt.endPointName,
-                items: evt.items,
-            });
-        };
-
-        const onError = (evt: SearchErrorEvent): void => {
-            if (evt.searchId !== searchId) return;
-            writeSse('error', {
-                apiName: evt.apiName,
-                endPointName: evt.endPointName,
-                error: evt.error instanceof Error ? evt.error.message : String(evt.error),
-            });
-        };
-
-        const onComplete = (evt: SearchCompleteEvent): void => {
-            if (evt.searchId !== searchId) return;
-            writeSse('complete', {
-                searchId: evt.searchId,
-                query: evt.query,
-                totalTasks: evt.totalTasks,
-                errorCount: evt.errors.length,
-            });
-            cleanup();
-            res.end();
-        };
-
-        const cleanup = (): void => {
-            if (closed) return;
-            closed = true;
-            engine.removeListener('search:data', onData);
-            engine.removeListener('search:error', onError);
-            engine.removeListener('search:complete', onComplete);
-        };
-
-        engine.on('search:data', onData);
-        engine.on('search:error', onError);
-        engine.on('search:complete', onComplete);
-
-        // ── Client disconnect → abort ──
+        // 4. Client disconnect → cleanup.
         req.on('close', () => {
-            cleanup();
-            engine.stopSearch(searchId);
+            void cleanup();
         });
     } catch (error) {
         next(error);

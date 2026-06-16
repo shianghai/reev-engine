@@ -1,7 +1,7 @@
 name: tmdb
 displayName: The Movie Database
 version: 1.0.0
-enabled: true
+enabled: false
 
 auth:
   type: query_param
@@ -14,7 +14,7 @@ trustScore:
   source: 9.0
   tier: paid_community
 
-idProps: [title, id, category, source]
+idProps: [title, id, category, source] 
 
 persist: true
 
@@ -29,6 +29,7 @@ lookups:
 
 endpoints:
   - name: searchMovie
+    category: movie
     path: /search/movie
     method: GET
     params:
@@ -62,6 +63,7 @@ endpoints:
       - genre_ids: genre_ids
 
   - name: searchPeople
+    category: person
     path: /search/person
     method: GET
     params:

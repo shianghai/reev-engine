@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import mongoose from 'mongoose';
-import { sanitizeSearchQuery } from '../../utils/sanitize.js';
-import { MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../../constants.js';
+import { sanitizeSearchQuery } from '../../commons/utils/sanitize.js';
+import { MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../../commons/constants.js';
 
 /**
  * GET /api/search/scroll?q=<query>&cursor=<cursor>&pageSize=<pageSize>

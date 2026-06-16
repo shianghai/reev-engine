@@ -1,8 +1,8 @@
 import express, { type Application } from 'express';
 import searchRouter from './routes/search.js';
 import { contextMiddleware, type AppContext } from './middleware/context.js';
-import ConnectionManager from '../services/connection_manager.js';
-import logger from '../utils/logger.js';
+import ConnectionManager from '../commons/services/connection_manager.js';
+import logger from '../commons/utils/logger.js';
 
 export type { AppContext };
 

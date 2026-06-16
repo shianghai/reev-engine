@@ -4,7 +4,7 @@ version: 1.0.0
 enabled: true
 
 auth:
-  type: query_param
+  type: none
   paramName: key
   envVar: GOOGLE_CUSTOM_SEARCH_API_KEY
 
@@ -24,6 +24,9 @@ behavior:
   crawl:
     enabled: true
     concurrency: 5
+    timeoutMs: 6000000
+    maxContentLength: 500000000
+    maxTextLength: 80000000
   imageUrlFallback:
     sourcePath: [pagemap, cse_image, "0", src]
     fallbackFromMeta: ogImage
@@ -34,7 +37,9 @@ endpoints:
     method: GET
     params:
       c2coff: "1"
-    searchParam: exactTerms
+      cx: ${{env.GOOGLE_CUSTOM_SEARCH_ENGINE_ID}}
+      key: ${{env.GOOGLE_CUSTOM_SEARCH_API_KEY}}
+    searchParam: q
     transformer: schemaMapper
     pagination:
       type: offset
