@@ -33,9 +33,9 @@ async function main(): Promise<void> {
     engine.on('search:started', ({ searchId, query, totalTasks }: SearchStartedEvent) => {
         logger.info({ searchId, query, totalTasks }, 'Consumer: search started');
     });
-    engine.on('search:result', ({ searchId, endPointName, apiName }: SearchResultEvent) => {
-        logger.info({ searchId, endPointName, apiName }, 'Consumer: task complete');
-    });
+    // engine.on('search:result', ({ searchId, endPointName, apiName }: SearchResultEvent) => {
+    //     logger.info({ searchId, endPointName, apiName }, 'Consumer: received search result');
+    // });
     engine.on('search:error', ({ searchId, endPointName, apiName, error }: SearchErrorEvent) => {
         logger.error({ searchId, endPointName, apiName, error }, 'Consumer: task error');
     });

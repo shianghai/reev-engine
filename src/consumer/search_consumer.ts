@@ -6,6 +6,7 @@ import type {
     SearchDataEvent,
     SearchErrorEvent,
     SearchCompleteEvent,
+    SearchResultEvent,
 } from '../commons/types/engine.js';
 import type { SearchTaskMessage } from '../api/publisher/search_publisher.js';
 import { config } from '../commons/config.js';
@@ -40,10 +41,20 @@ export class SearchConsumer {
         });
 
         this.engine.on('search:data', (evt: SearchDataEvent) => {
+            console.log('search:data event', evt);
             void this.bus.publish({
                 type: 'data',
                 searchId: evt.searchId,
                 payload: { apiName: evt.apiName, endPointName: evt.endPointName, items: evt.items },
+            });
+        });
+
+        this.engine.on('search:result', (evt: SearchResultEvent) => {
+            console.log('search:result event', evt);
+            void this.bus.publish({
+                type: 'result',
+                searchId: evt.searchId,
+                payload: { apiName: evt.apiName, endPointName: evt.endPointName, items: evt.result },
             });
         });
 

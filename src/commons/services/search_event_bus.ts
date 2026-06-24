@@ -15,7 +15,7 @@ import logger from '../utils/logger.js';
  * the lifetime of one request and unsubscribe on completion / disconnect.
  */
 
-export type SearchBusEventType = 'saved' | 'data' | 'error' | 'complete';
+export type SearchBusEventType = 'saved' | 'data' | 'error' | 'complete' | 'result';
 
 export interface SearchBusEvent {
     type: SearchBusEventType;

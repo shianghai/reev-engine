@@ -1,7 +1,7 @@
 name: google
 displayName: Google Custom Search
 version: 1.0.0
-enabled: true
+enabled: false
 
 auth:
   type: none

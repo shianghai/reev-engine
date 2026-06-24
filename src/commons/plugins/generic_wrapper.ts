@@ -222,6 +222,7 @@ export default class GenericApiWrapper extends ApiWrapper {
 
     private async parseStandardResponse(response: unknown): Promise<ParsedApiResponse | null> {
         try {
+            console.log("About to transform response for endpoint:", this.endpointConfig.name, "with response:", response);
             const pag = this.endpointConfig.pagination;
             const resultsRaw = resolvePath(response, pag.responsePaths.results);
             const results = Array.isArray(resultsRaw) ? resultsRaw : [];
