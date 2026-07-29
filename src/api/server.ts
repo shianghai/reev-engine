@@ -1,5 +1,6 @@
 import express, { type Application } from 'express';
 import searchRouter from './routes/search.js';
+import adminRouter from './routes/admin.js';
 import { contextMiddleware, type AppContext } from './middleware/context.js';
 import ConnectionManager from '../commons/services/connection_manager.js';
 import logger from '../commons/utils/logger.js';
@@ -13,7 +14,7 @@ export default function createApp(ctx: AppContext): Application {
     const app = express();
 
     // Middleware
-    app.use(express.json({ limit: '1mb' }));
+    app.use(express.json({ limit: '2mb' }));
 
     // Request logging
     app.use((req, _res, next) => {
@@ -38,6 +39,7 @@ export default function createApp(ctx: AppContext): Application {
 
     // API routes
     app.use('/api', searchRouter);
+    app.use('/api/admin', adminRouter);
 
     // 404 handler
     app.use((_req, res) => {

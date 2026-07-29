@@ -3,6 +3,7 @@
  */
 
 import type { TrustTier } from './config.js';
+import type { EntityStatus, Relationship } from './entity.js';
 
 // ─── Search ──────────────────────────────────────────────────────────────────
 
@@ -86,6 +87,22 @@ export interface ReevItem {
     trustScore: number;
     trustTier: TrustTier | string;
     itemInfo: Record<string, unknown>;
+
+    // ── Entity / knowledge-graph fields ──
+    /** Searchable display name (not a unique identifier). */
+    name?: string;
+    /** Finer classification within `category`, e.g. "Smartphone" under "product". */
+    subcategory?: string;
+    /** Classification confidence (0–1). Deterministic sources are 1. */
+    confidence?: number;
+    /** Review state derived from `confidence`. */
+    status?: EntityStatus;
+    /** Disambiguating name (e.g. "Apple iPhone 17 Pro Max"). Reserved — filled by enrichment. */
+    canonicalName?: string | null;
+    /** Every observed name for this entity. Reserved — filled by enrichment. */
+    aliases?: string[];
+    /** Graph edges to other entities. Reserved — filled by the relationships pipeline. */
+    relationships?: Relationship[];
 }
 
 export interface DbItemProps {

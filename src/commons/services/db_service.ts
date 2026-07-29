@@ -35,6 +35,7 @@ export default class DBService {
         searchPhrase,
         category,
         sourceName,
+        sourceNames,
         page = 1,
         pageSize = 20,
         sortBy = '_id',
@@ -43,6 +44,8 @@ export default class DBService {
         searchPhrase?: string;
         category?: string;
         sourceName?: string;
+        /** Restrict to any of these source names (used to scope by selected plugins). */
+        sourceNames?: string[];
         page?: number;
         pageSize?: number;
         sortBy?: string;
@@ -54,6 +57,7 @@ export default class DBService {
         if (searchPhrase) filter['searchPhrase'] = { $regex: searchPhrase, $options: 'i' };
         if (category) filter['category'] = category;
         if (sourceName) filter['sourceName'] = sourceName;
+        if (sourceNames && sourceNames.length > 0) filter['sourceName'] = { $in: sourceNames };
 
         const skip = (page - 1) * pageSize;
         const sort: Record<string, 1 | -1> = { [sortBy]: sortOrder === 'asc' ? 1 : -1 };

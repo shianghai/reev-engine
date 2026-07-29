@@ -7,8 +7,16 @@ import ConnectionManager from '../services/connection_manager.js';
 import ReevItemSchema from '../schemas/reev_item_schema.js';
 import logger from '../utils/logger.js';
 import GenericApiWrapper from '../plugins/generic_wrapper.js';
+import { createClient, type RedisClientType } from 'redis';
+import { config } from '../config.js';
+import { DEFAULT_PAGE_SIZE } from '../constants.js';
+import { SearchPaginationCache, type EndpointCursor } from '../services/search_pagination_cache.js';
+import { buildDefaultPipeline, buildPipelineContext } from '../pipeline/index.js';
+import type { Pipeline } from '../pipeline/pipeline.js';
+import type { PipelineContext } from '../pipeline/types.js';
+import type { Logger } from 'pino';
 import type ApiWrapper from '../classes/api_wrapper.js';
-import type { WorkerTask } from '../types/config.js';
+import type { WorkerTask, SchemaMapperEntry } from '../types/config.js';
 import type { DbItemProps } from '../types/engine.js';
 
 /**
@@ -54,7 +62,7 @@ if (!isMainThread && parentPort) {
         // Listen for stop signal from main thread on subsequent messages
         parentPort!.on('message', (msg: unknown) => {
             if (msg && typeof msg === 'object' && (msg as Record<string, unknown>).type === 'stop') {
-                stopped = false; //TODO: change later to true and ensure all loops/checks respect this flag
+                stopped = true; // EndPointHandler checks this between pages and stops paginating
                 workerLog.debug('Worker received stop signal');
             }
         });
@@ -93,6 +101,20 @@ if (!isMainThread && parentPort) {
             task.pluginConfig,
         );
 
+        // Item-processing pipeline (extract-name → extract-type → reserved KG
+        // fields). Runs on parsed items before persist/stream, uniformly for
+        // every path. Built once per task.
+        const pipeline = buildDefaultPipeline();
+        const pipelineCtx = buildPipelineContext(task);
+
+        // searchId-scoped paginated mode: fetch only this endpoint's portion,
+        // resuming from (and advancing) the cursor cached for the searchId. This
+        // path never persists and never runs the full pagination loop.
+        if (task.paginate) {
+            await runPaginatedPortion(task, wrapper, workerLog, pipeline, pipelineCtx);
+            return;
+        }
+
         const shouldPersist = task.persist !== false;
         const shouldStream = task.stream === true;
 
@@ -114,6 +136,10 @@ if (!isMainThread && parentPort) {
 
                 const data = await wrapper.parseResponse(response, schemaMapper);
                 if (!data) return;
+
+                // Run the item pipeline (name/type extraction + reserved KG
+                // fields) before either persisting or streaming.
+                data.results = await pipeline.run(data.results, pipelineCtx);
 
                 if (!shouldPersist) {
                     // Stream results back to main thread without saving to DB
@@ -157,7 +183,7 @@ if (!isMainThread && parentPort) {
                     }
                 }
             } catch (error) {
-                workerLog.error({ error }, 'Error in worker responseListener');
+                workerLog.error({ err: error }, 'Error in worker responseListener');
             }
         }
 
@@ -196,4 +222,123 @@ if (!isMainThread && parentPort) {
             safeClose();
         }
     });
+}
+
+/**
+ * Runs the searchId-scoped paginated portion for one source-endpoint:
+ * reads the cached cursor (or starts fresh), fetches exactly `task.pageSize`
+ * items, posts them once as the terminal message, and stores the advanced
+ * cursor so the next request for this searchId resumes precisely.
+ */
+async function runPaginatedPortion(
+    task: WorkerTask,
+    wrapper: ApiWrapper,
+    log: Logger,
+    pipeline: Pipeline,
+    pipelineCtx: PipelineContext,
+): Promise<void> {
+    const portion = typeof task.pageSize === 'number' ? task.pageSize : DEFAULT_PAGE_SIZE;
+    const endpointId = SearchPaginationCache.endpointId(task.categoryName, task.apiName, task.endPointName);
+
+    const redis = createClient({ url: config.REDIS_URL }) as RedisClientType;
+    redis.on('error', (err: Error) => log.error({ err }, 'Paginated portion: redis error'));
+
+    try {
+        await redis.connect();
+        const cache = new SearchPaginationCache(redis);
+
+        const start: EndpointCursor = task.fresh
+            ? { page: 1, offset: 0, exhausted: false }
+            : (await cache.getCursor(task.searchId, endpointId)) ?? { page: 1, offset: 0, exhausted: false };
+
+        // Nothing to do: no portion allocated this round, or the source is spent.
+        if (portion <= 0 || start.exhausted) {
+            safePost({ type: 'results', data: [], hasMore: !start.exhausted });
+            return;
+        }
+
+        const { items, cursor, hasMore } = await fetchPortion(
+            wrapper, task.endPointName, task.schemaMapper, start, portion, log,
+        );
+        // Run the item pipeline on the final sliced portion (after fetchPortion's
+        // cursor-sensitive slicing) so name/type extraction runs on the live path too.
+        const processed = await pipeline.run(items, pipelineCtx);
+        safePost({ type: 'results', data: processed, hasMore });
+        await cache.setCursor(task.searchId, endpointId, cursor);
+    } catch (err) {
+        log.error({ err }, 'Paginated portion fetch failed');
+        safePost({ type: 'results', data: [], hasMore: false });
+    } finally {
+        try { await redis.disconnect(); } catch { /* already closed */ }
+        safeClose();
+    }
+}
+
+interface PortionResult {
+    items: Record<string, unknown>[];
+    cursor: EndpointCursor;
+    hasMore: boolean;
+}
+
+/**
+ * Fetches upstream pages starting at `start` (page + intra-page offset) and
+ * accumulates up to `portion` parsed items, then reports where the next request
+ * should resume. Stops early — mid-page — once the portion is satisfied, so no
+ * item is skipped or repeated across pages.
+ */
+async function fetchPortion(
+    wrapper: ApiWrapper,
+    endpointName: string,
+    schemaMapper: SchemaMapperEntry[] | undefined,
+    start: EndpointCursor,
+    portion: number,
+    log: Logger,
+): Promise<PortionResult> {
+    const items: Record<string, unknown>[] = [];
+    let page = start.page;
+    let offset = start.offset;
+    let totalPages = 0;
+    let exhausted = false;
+
+    while (items.length < portion) {
+        const resp = await wrapper.search(endpointName, page) as { status: number; data: unknown };
+        if (!resp || resp.status !== 200) {
+            log.error({ status: resp?.status, page, endpointName }, 'Paginated fetch: non-200 response');
+            exhausted = true;
+            break;
+        }
+
+        const parsed = await wrapper.parseResponse(resp.data, schemaMapper);
+        const pageItems = (parsed?.results ?? []) as Record<string, unknown>[];
+        if (parsed && typeof parsed.totalPages === 'number' && parsed.totalPages > 0) {
+            totalPages = parsed.totalPages;
+        }
+
+        if (pageItems.length === 0) {
+            exhausted = true;
+            break;
+        }
+
+        const need = portion - items.length;
+        const slice = pageItems.slice(offset, offset + need);
+        items.push(...slice);
+        const consumed = offset + slice.length;
+
+        if (consumed >= pageItems.length) {
+            // Whole page consumed — advance to the next page.
+            const next = wrapper.getNextPage(resp.data);
+            page = next > 0 ? next : page + 1;
+            offset = 0;
+            if (totalPages > 0 && page > totalPages) {
+                exhausted = true;
+                break;
+            }
+        } else {
+            // Portion satisfied part-way through the page — resume here next time.
+            offset = consumed;
+            break;
+        }
+    }
+
+    return { items, cursor: { page, offset, exhausted }, hasMore: !exhausted };
 }

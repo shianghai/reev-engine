@@ -2,28 +2,26 @@ name: golly
 displayName: Golly Express Concierge
 version: 1.0.0
 enabled: true
-
 auth:
   type: bearer
   envVar: GOLLY_ACCESS_TOKEN
-
 behavior:
   type: standard
-
 baseUrl: https://golly.live
-
 trustScore:
-  source: 8.0
+  source: 8
   tier: paid_structured
-
-idProps: [title, external_id, platform.name, source]
-
+idProps:
+  - title
+  - external_id
+  - platform.name
+  - source
 persist: false
-
 endpoints:
   - name: searchProducts
     path: /user/v2/concierge/search
-    category: product
+    category: concierge_product
+    subcategory: Product
     method: GET
     params:
       platform: all
@@ -34,11 +32,23 @@ endpoints:
       type: page
       param: page
       responsePaths:
-        results: [data, items]
-        totalPages: [data, pagination, total_pages]
-        currentPage: [data, pagination, page]
-        totalResults: [data, pagination, total_items]
+        results:
+          - data
+          - items
+        totalPages:
+          - data
+          - pagination
+          - total_pages
+        currentPage:
+          - data
+          - pagination
+          - page
+        totalResults:
+          - data
+          - pagination
+          - total_items
     schemaMapper:
+      - name: title
       - title: title
       - external_id: external_id
       - image_url: image_url
@@ -52,13 +62,23 @@ endpoints:
       - rating: rating
       - review_count: review_count
       - is_free_shipping: is_free_shipping
-      - platform_name: [platform, name]
-      - platform_logo_url: [platform, logo_url]
-      - warehouse_arrival: [get_it_by, warehouse_arrival, display_text]
-      - customer_delivery: [get_it_by, customer_delivery, display_text]
-
+      - platform_name:
+          - platform
+          - name
+      - platform_logo_url:
+          - platform
+          - logo_url
+      - warehouse_arrival:
+          - get_it_by
+          - warehouse_arrival
+          - display_text
+      - customer_delivery:
+          - get_it_by
+          - customer_delivery
+          - display_text
   - name: searchProductsAmazon
-    category: product
+    category: concierge_product
+    subcategory: Product
     path: /user/v2/concierge/search
     method: GET
     params:
@@ -70,11 +90,23 @@ endpoints:
       type: page
       param: page
       responsePaths:
-        results: [data, items]
-        totalPages: [data, pagination, total_pages]
-        currentPage: [data, pagination, page]
-        totalResults: [data, pagination, total_items]
+        results:
+          - data
+          - items
+        totalPages:
+          - data
+          - pagination
+          - total_pages
+        currentPage:
+          - data
+          - pagination
+          - page
+        totalResults:
+          - data
+          - pagination
+          - total_items
     schemaMapper:
+      - name: title
       - title: title
       - external_id: external_id
       - image_url: image_url
@@ -88,13 +120,23 @@ endpoints:
       - rating: rating
       - review_count: review_count
       - is_free_shipping: is_free_shipping
-      - platform_name: [platform, name]
-      - platform_logo_url: [platform, logo_url]
-      - warehouse_arrival: [get_it_by, warehouse_arrival, display_text]
-      - customer_delivery: [get_it_by, customer_delivery, display_text]
-
+      - platform_name:
+          - platform
+          - name
+      - platform_logo_url:
+          - platform
+          - logo_url
+      - warehouse_arrival:
+          - get_it_by
+          - warehouse_arrival
+          - display_text
+      - customer_delivery:
+          - get_it_by
+          - customer_delivery
+          - display_text
   - name: searchProductsEbay
-    category: product
+    category: concierge_product
+    subcategory: Product
     path: /user/v2/concierge/search
     method: GET
     params:
@@ -106,11 +148,23 @@ endpoints:
       type: page
       param: page
       responsePaths:
-        results: [data, items]
-        totalPages: [data, pagination, total_pages]
-        currentPage: [data, pagination, page]
-        totalResults: [data, pagination, total_items]
+        results:
+          - data
+          - items
+        totalPages:
+          - data
+          - pagination
+          - total_pages
+        currentPage:
+          - data
+          - pagination
+          - page
+        totalResults:
+          - data
+          - pagination
+          - total_items
     schemaMapper:
+      - name: title
       - title: title
       - external_id: external_id
       - image_url: image_url
@@ -124,14 +178,23 @@ endpoints:
       - rating: rating
       - review_count: review_count
       - is_free_shipping: is_free_shipping
-      - platform_name: [platform, name]
-      - platform_logo_url: [platform, logo_url]
-      - warehouse_arrival: [get_it_by, warehouse_arrival, display_text]
-      - customer_delivery: [get_it_by, customer_delivery, display_text]
-
+      - platform_name:
+          - platform
+          - name
+      - platform_logo_url:
+          - platform
+          - logo_url
+      - warehouse_arrival:
+          - get_it_by
+          - warehouse_arrival
+          - display_text
+      - customer_delivery:
+          - get_it_by
+          - customer_delivery
+          - display_text
 schemas:
   - key: concierge_product
-    description: "Products from online shopping platforms available for concierge purchase and international shipping"
+    description: Products from online shopping platforms available for concierge purchase and international shipping
     fields:
       title: String
       external_id: String

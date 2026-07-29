@@ -5,12 +5,11 @@ import DBService from '../commons/services/db_service.js';
 import ConnectionManager from '../commons/services/connection_manager.js';
 import RabbitMQService from '../commons/services/rabbitmq_service.js';
 import { SearchEventBus } from '../commons/services/search_event_bus.js';
-import { PluginWatcher } from '../commons/plugins/plugin_watcher.js';
+import { FileWatcher } from '../commons/plugins/file_watcher.js';
 import { SearchConsumer } from './search_consumer.js';
 import logger from '../commons/utils/logger.js';
 import type {
     SearchStartedEvent,
-    SearchResultEvent,
     SearchErrorEvent,
     SearchCompleteEvent,
 } from '../commons/types/engine.js';
@@ -37,27 +36,33 @@ async function main(): Promise<void> {
     //     logger.info({ searchId, endPointName, apiName }, 'Consumer: received search result');
     // });
     engine.on('search:error', ({ searchId, endPointName, apiName, error }: SearchErrorEvent) => {
-        logger.error({ searchId, endPointName, apiName, error }, 'Consumer: task error');
+        logger.error({ searchId, endPointName, apiName, err: error }, 'Consumer: task error');
     });
     engine.on('search:complete', ({ searchId, query, totalTasks, errors }: SearchCompleteEvent) => {
         logger.info({ searchId, query, totalTasks, errorCount: errors.length }, 'Consumer: search complete');
     });
 
     // 4. Plugin hot-reload.
-    let pluginWatcher: PluginWatcher | null = null;
+    let pluginWatcher: FileWatcher | null = null;
     if (config.PLUGINS_HOT_RELOAD) {
-        pluginWatcher = new PluginWatcher(config.PLUGINS_DIR, () => engine.reloadPlugins());
+        pluginWatcher = new FileWatcher(config.PLUGINS_DIR, 'plugin.js', () => engine.reloadPlugins());
         pluginWatcher.start();
     }
 
-    // 5. RabbitMQ + event bus.
+    // Plugin hot-reload.
+    let envFileWatcher: FileWatcher | null = null;
+    envFileWatcher = new FileWatcher(process.cwd(), '.env', () => engine.reloadEnv());
+    envFileWatcher.start();
+    
+
+    // RabbitMQ + event bus.
     const rabbit = RabbitMQService.getInstance();
     await rabbit.init();
 
     const eventBus = new SearchEventBus();
     await eventBus.init();
 
-    // 6. Start consuming search tasks.
+    // Start consuming search tasks.
     const searchConsumer = new SearchConsumer(engine, rabbit, eventBus);
     await searchConsumer.start();
 
@@ -66,6 +71,14 @@ async function main(): Promise<void> {
     const shutdown = async (): Promise<void> => {
         logger.info('Consumer: shutting down...');
         if (pluginWatcher) await pluginWatcher.stop();
+        // Stop pulling new tasks, then ACK everything still in-flight so RabbitMQ
+        // does not redeliver (and re-run) those searches on the next startup.
+        try {
+            await rabbit.cancelConsumers();
+            await searchConsumer.stop();
+        } catch (err) {
+            logger.error({ err }, 'Consumer: error draining in-flight searches during shutdown');
+        }
         engine.shutdown();
         await rabbit.shutdown();
         await connMgr.shutdown();

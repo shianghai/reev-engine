@@ -1,0 +1,843 @@
+[
+  {
+    "_id": "6a310953b999ff3986684682",
+    "id": "{\"title\":\"Star Wars - Wikipedia\"}",
+    "category": "google",
+    "sourceName": "Google Custom Search",
+    "sourceUrl": "https://customsearch.googleapis.com",
+    "sourceEndpoint": "searchGoogle",
+    "searchPhrase": "Star wars",
+    "trustScore": 7,
+    "trustTier": "free_structured",
+    "__v": 0,
+    "itemInfo": {
+      "image_url": "https://lumiere-a.akamaihd.net/v1/images/og-generic_02031d2b.png",
+      "description": "Star Wars is an American media franchise created by George Lucas. The space opera saga began with the original Star Wars film (1977) and quickly became a worldwide pop-culture phenomenon.",
+      "title": "Star Wars - Wikipedia",
+      "has_video": null,
+      "thumbnail_url": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcT",
+      "video_url": null,
+      "display_url": "en.wikipedia.org",
+      "url": "https://en.wikipedia.org/wiki/Star_Wars",
+      "rating": null
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684683",
+    "id": "{\"title\":\"iPhone 15 Pro - 256GB Natural Titanium\"}",
+    "category": "product",
+    "sourceName": "Golly Express Concierge",
+    "sourceUrl": "https://golly.live",
+    "sourceEndpoint": "searchProducts",
+    "searchPhrase": "iPhone 15 Pro",
+    "trustScore": 8,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "image_url": "",
+      "description": "Apple iPhone 15 Pro with A17 Pro chip, titanium design, and 48MP camera system. Available in Natural Titanium.",
+      "title": "iPhone 15 Pro - 256GB Natural Titanium",
+      "has_video": null,
+      "thumbnail_url": null,
+      "video_url": null,
+      "display_url": "amazon.com",
+      "url": "https://www.amazon.com/dp/B0CK123",
+      "rating": 4.7,
+      "review_count": 1283,
+      "reviews": [
+        {
+          "user": "TechFan99",
+          "rating": 5,
+          "comment": "Best phone I have ever owned. The titanium build is incredible.",
+          "date": "2024-11-15"
+        },
+        {
+          "user": "MobileGuru",
+          "rating": 4,
+          "comment": "Great camera but battery could be better for heavy use.",
+          "date": "2024-11-02"
+        },
+        {
+          "user": "JaneDoe",
+          "rating": 5,
+          "comment": "Upgraded from 13 Pro, huge improvement in every way.",
+          "date": "2024-10-28"
+        }
+      ]
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684684",
+    "id": "{\"title\":\"React (software) - Wikipedia\"}",
+    "category": "google",
+    "sourceName": "Google Custom Search",
+    "sourceUrl": "https://customsearch.googleapis.com",
+    "sourceEndpoint": "searchGoogle",
+    "searchPhrase": "React tutorial",
+    "trustScore": 6,
+    "trustTier": "free_structured",
+    "__v": 0,
+    "itemInfo": {
+      "description": "React is a free and open-source front-end JavaScript library for building user interfaces based on components.",
+      "title": "React (software) - Wikipedia",
+      "has_video": null,
+      "thumbnail_url": null,
+      "video_url": null,
+      "image_url": "",
+      "display_url": "en.wikipedia.org",
+      "url": "https://en.wikipedia.org/wiki/React_(software)",
+      "rating": null
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684685",
+    "id": "{\"title\":\"Nike Air Max 90 Essential - White/Black\"}",
+    "category": "product",
+    "sourceName": "Golly Express Concierge",
+    "sourceUrl": "https://golly.live",
+    "sourceEndpoint": "searchProductsEbay",
+    "searchPhrase": "Nike Air Max 90",
+    "trustScore": 8,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "description": "Nike Air Max 90 essential sneakers in white/black colorway. Classic design with visible Air cushioning.",
+      "title": "Nike Air Max 90 Essential - White/Black",
+      "has_video": null,
+      "thumbnail_url": null,
+      "video_url": null,
+      "image_url": "",
+      "display_url": "ebay.com",
+      "url": "https://www.ebay.com/itm/12345",
+      "rating": 4,
+      "review_count": 342,
+      "reviews": [
+        {
+          "user": "SneakerHead",
+          "rating": 5,
+          "comment": "Classic colorway, fits true to size.",
+          "date": "2024-09-20"
+        },
+        {
+          "user": "RunnerX",
+          "rating": 3,
+          "comment": "Comfortable but the sole wore out faster than expected.",
+          "date": "2024-08-14"
+        }
+      ]
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684686",
+    "id": "{\"title\":\"JavaScript - MDN Web Docs\"}",
+    "category": "google",
+    "sourceName": "Google Custom Search",
+    "sourceUrl": "https://customsearch.googleapis.com",
+    "sourceEndpoint": "searchGoogle",
+    "searchPhrase": "JavaScript",
+    "trustScore": 9,
+    "trustTier": "free_structured",
+    "__v": 0,
+    "itemInfo": {
+      "description": "JavaScript is a programming language and core technology of the Web, alongside HTML and CSS.",
+      "title": "JavaScript - MDN Web Docs",
+      "has_video": null,
+      "thumbnail_url": null,
+      "video_url": null,
+      "image_url": "",
+      "display_url": "developer.mozilla.org",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/JavaScript",
+      "rating": null
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684687",
+    "id": "{\"title\":\"Samsung Galaxy S24 Ultra 256GB\"}",
+    "category": "product",
+    "sourceName": "Golly Express Concierge",
+    "sourceUrl": "https://golly.live",
+    "sourceEndpoint": "searchProductsAmazon",
+    "searchPhrase": "Samsung Galaxy S24",
+    "trustScore": 8,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "description": "Samsung Galaxy S24 Ultra with built-in S Pen, 200MP camera, and titanium frame.",
+      "title": "Samsung Galaxy S24 Ultra 256GB",
+      "has_video": null,
+      "thumbnail_url": null,
+      "video_url": null,
+      "image_url": "",
+      "display_url": "amazon.com",
+      "url": "https://www.amazon.com/dp/B0CS456",
+      "rating": 4.3,
+      "review_count": 856,
+      "reviews": [
+        {
+          "user": "AndroidFan",
+          "rating": 5,
+          "comment": "The S Pen integration is unmatched. Best phone for productivity.",
+          "date": "2024-12-01"
+        },
+        {
+          "user": "PhotoPro",
+          "rating": 4,
+          "comment": "200MP camera is amazing but files are huge.",
+          "date": "2024-11-18"
+        },
+        {
+          "user": "CasualUser",
+          "rating": 4,
+          "comment": "Great phone but a bit too large for one-handed use.",
+          "date": "2024-11-05"
+        },
+        {
+          "user": "TechReview",
+          "rating": 5,
+          "comment": "Best Android phone money can buy right now.",
+          "date": "2024-10-22"
+        }
+      ]
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684688",
+    "id": "{\"title\":\"Python (programming language)\"}",
+    "category": "bing",
+    "sourceName": "Bing Web Search",
+    "sourceUrl": "https://api.bing.microsoft.com",
+    "sourceEndpoint": "searchBing",
+    "searchPhrase": "Python programming",
+    "trustScore": 5,
+    "trustTier": "free_unstructured",
+    "__v": 0,
+    "itemInfo": {
+      "description": "Python is a high-level, general-purpose programming language emphasizing code readability.",
+      "title": "Python (programming language)",
+      "has_video": null,
+      "thumbnail_url": null,
+      "video_url": null,
+      "image_url": "",
+      "display_url": "en.wikipedia.org",
+      "url": "https://en.wikipedia.org/wiki/Python_(programming_language)",
+      "rating": null
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684689",
+    "id": "{\"title\":\"Keychron K8 Pro TKL Wireless Mechanical Keyboard\"}",
+    "category": "product",
+    "sourceName": "Golly Express Concierge",
+    "sourceUrl": "https://golly.live",
+    "sourceEndpoint": "searchProducts",
+    "searchPhrase": "Mechanical keyboard",
+    "trustScore": 8,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "description": "Keychron K8 Pro wireless mechanical keyboard with hot-swappable switches and RGB backlight.",
+      "title": "Keychron K8 Pro TKL Wireless Mechanical Keyboard",
+      "has_video": null,
+      "thumbnail_url": null,
+      "video_url": null,
+      "image_url": "",
+      "display_url": "keychron.com",
+      "url": "https://www.keychron.com/products/keychron-k8-pro",
+      "rating": 4.6,
+      "review_count": 2104,
+      "reviews": [
+        {
+          "user": "TypeMaster",
+          "rating": 5,
+          "comment": "Hot-swap is a game changer. Switched to Gateron Browns and it types like a dream.",
+          "date": "2024-10-10"
+        },
+        {
+          "user": "DevLife",
+          "rating": 4,
+          "comment": "Great for coding. Bluetooth is solid, no lag.",
+          "date": "2024-09-30"
+        }
+      ]
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684690",
+    "id": "{\"title\":\"Node.js Tutorial for Beginners\"}",
+    "category": "youtube",
+    "sourceName": "YouTube Data API",
+    "sourceUrl": "https://www.googleapis.com/youtube",
+    "sourceEndpoint": "searchYouTube",
+    "searchPhrase": "Node.js tutorial",
+    "trustScore": 6,
+    "trustTier": "free_structured",
+    "__v": 0,
+    "itemInfo": {
+      "description": "Complete Node.js tutorial for beginners. Learn Node.js from scratch with practical examples and projects.",
+      "title": "Node.js Tutorial for Beginners",
+      "has_video": true,
+      "thumbnail_url": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcT",
+      "video_url": "https://www.youtube.com/watch?v=abc123",
+      "image_url": "",
+      "display_url": "youtube.com",
+      "url": "https://www.youtube.com/watch?v=abc123",
+      "rating": 4.1,
+      "review_count": 47
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684691",
+    "id": "{\"title\":\"What is Machine Learning? - IBM\"}",
+    "category": "bing",
+    "sourceName": "Bing Web Search",
+    "sourceUrl": "https://api.bing.microsoft.com",
+    "sourceEndpoint": "searchBing",
+    "searchPhrase": "Machine learning",
+    "trustScore": 4,
+    "trustTier": "free_unstructured",
+    "__v": 0,
+    "itemInfo": {
+      "description": "Machine learning is a subset of artificial intelligence that enables systems to learn and improve from data.",
+      "title": "What is Machine Learning? - IBM",
+      "has_video": null,
+      "thumbnail_url": null,
+      "video_url": null,
+      "image_url": "",
+      "display_url": "ibm.com",
+      "url": "https://www.ibm.com/topics/machine-learning",
+      "rating": null
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684700",
+    "id": "{\"title\":\"The Dark Knight\"}",
+    "category": "movie",
+    "sourceName": "TMDB",
+    "sourceUrl": "https://api.themoviedb.org",
+    "sourceEndpoint": "searchMovies",
+    "searchPhrase": "Batman",
+    "trustScore": 9,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "title": "The Dark Knight",
+      "description": "When the menace known as the Joker wreaks havoc and chaos on the people of Gotham, Batman must accept one of the greatest psychological and physical tests of his ability to fight injustice.",
+      "image_url": "https://image.tmdb.org/t/p/w500/qJ2tW6WMUDux911B11U6B0IYkGp.jpg",
+      "tagline": "Why So Serious?",
+      "release_date": "2008-07-18",
+      "runtime": 152,
+      "language": "en",
+      "status": "Released",
+      "rating": 4.3,
+      "rating_count": 32456,
+      "budget": 185000000,
+      "revenue": 1004558444,
+      "genre_ids": [
+        "Action",
+        "Crime",
+        "Drama",
+        "Thriller"
+      ],
+      "directors": [
+        "Christopher Nolan"
+      ],
+      "cast": [
+        "Christian Bale",
+        "Heath Ledger",
+        "Aaron Eckhart",
+        "Michael Caine",
+        "Gary Oldman"
+      ],
+      "production_companies": [
+        "Warner Bros.",
+        "Legendary Entertainment",
+        "Syncopy"
+      ],
+      "production_countries": [
+        "United States",
+        "United Kingdom"
+      ],
+      "is_adult": false,
+      "has_video": true,
+      "video_url": "https://www.youtube.com/watch?v=EXeTwQWrcwY"
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684701",
+    "id": "{\"title\":\"Pad Thai\"}",
+    "category": "recipe",
+    "sourceName": "Recipe Search",
+    "sourceUrl": "https://api.edamam.com",
+    "sourceEndpoint": "searchRecipes",
+    "searchPhrase": "Thai food",
+    "trustScore": 6,
+    "trustTier": "free_structured",
+    "__v": 0,
+    "itemInfo": {
+      "title": "Authentic Pad Thai",
+      "description": "A classic Thai stir-fried noodle dish with shrimp, tofu, peanuts, and a tangy tamarind sauce.",
+      "image_url": "",
+      "author": "Chef Pailin Chongchitnant",
+      "cuisine": "Thai",
+      "course": "Main Course",
+      "difficulty": "Medium",
+      "prep_time_minutes": 20,
+      "cook_time_minutes": 15,
+      "total_time_minutes": 35,
+      "servings": 4,
+      "calories": 420,
+      "rating": 4.7,
+      "rating_count": 1892,
+      "diet_type": [
+        "Gluten-Free Option"
+      ],
+      "ingredients": [
+        "Rice noodles",
+        "Shrimp",
+        "Tofu",
+        "Eggs",
+        "Bean sprouts",
+        "Tamarind paste",
+        "Fish sauce",
+        "Palm sugar",
+        "Peanuts",
+        "Lime",
+        "Green onions"
+      ],
+      "instructions": [
+        "Soak noodles in warm water 30 min",
+        "Make tamarind sauce",
+        "Stir-fry shrimp and tofu",
+        "Add eggs and noodles",
+        "Toss with sauce",
+        "Garnish and serve"
+      ],
+      "url": "https://example.com/pad-thai",
+      "video_url": "https://youtube.com/watch?v=example"
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684702",
+    "id": "{\"symbol\":\"AAPL\"}",
+    "category": "stock",
+    "sourceName": "Alpha Vantage",
+    "sourceUrl": "https://www.alphavantage.co",
+    "sourceEndpoint": "searchStocks",
+    "searchPhrase": "Apple stock",
+    "trustScore": 8,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "name": "Apple Inc.",
+      "symbol": "AAPL",
+      "description": "Apple Inc. designs, manufactures, and markets smartphones, personal computers, tablets, wearables, and accessories worldwide.",
+      "exchange": "NASDAQ",
+      "currency": "USD",
+      "price": 198.45,
+      "open": 197.2,
+      "high": 199.8,
+      "low": 196.5,
+      "close": 198.45,
+      "volume": 54326789,
+      "market_cap": 3080000000000,
+      "pe_ratio": 31.2,
+      "dividend_yield": 0.52,
+      "week_52_high": 199.62,
+      "week_52_low": 164.08,
+      "sector": "Technology",
+      "industry": "Consumer Electronics",
+      "country": "United States",
+      "image_url": "",
+      "logo_url": ""
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684703",
+    "id": "{\"name\":\"Software Engineer\"}",
+    "category": "job",
+    "sourceName": "Job Search API",
+    "sourceUrl": "https://api.indeed.com",
+    "sourceEndpoint": "searchJobs",
+    "searchPhrase": "Software engineer remote",
+    "trustScore": 7,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "title": "Senior Software Engineer",
+      "description": "We are looking for a Senior Software Engineer to join our distributed systems team. You will design and build high-throughput data pipelines and real-time APIs.",
+      "company": "DataStream Inc.",
+      "company_logo_url": "",
+      "location": "San Francisco, CA",
+      "city": "San Francisco",
+      "state": "California",
+      "country": "United States",
+      "is_remote": true,
+      "job_type": "Full-time",
+      "experience_level": "Senior",
+      "salary_min": 180000,
+      "salary_max": 250000,
+      "salary_currency": "USD",
+      "salary_period": "yearly",
+      "skills": [
+        "Go",
+        "Kubernetes",
+        "PostgreSQL",
+        "gRPC",
+        "AWS",
+        "Terraform"
+      ],
+      "qualifications": [
+        "5+ years backend experience",
+        "Distributed systems knowledge",
+        "BS in CS or equivalent"
+      ],
+      "benefits": [
+        "Equity",
+        "Health insurance",
+        "401k match",
+        "Unlimited PTO",
+        "Remote-first"
+      ],
+      "industry": "Technology",
+      "posted_date": "2024-12-10",
+      "closing_date": "2025-01-15",
+      "apply_url": "https://datastream.jobs/apply/senior-swe",
+      "url": "https://datastream.jobs/senior-swe"
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684704",
+    "id": "{\"name\":\"Aspirin\"}",
+    "category": "drug",
+    "sourceName": "OpenFDA",
+    "sourceUrl": "https://api.fda.gov",
+    "sourceEndpoint": "searchDrugs",
+    "searchPhrase": "Aspirin",
+    "trustScore": 9,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "name": "Aspirin",
+      "generic_name": "Acetylsalicylic acid",
+      "description": "Aspirin is a nonsteroidal anti-inflammatory drug (NSAID) used to reduce pain, fever, and inflammation. Also used as a blood thinner to prevent heart attacks and strokes.",
+      "drug_class": "NSAID",
+      "schedule": "OTC",
+      "prescription_required": false,
+      "manufacturer": "Bayer",
+      "brand_names": [
+        "Bayer",
+        "Bufferin",
+        "Ecotrin"
+      ],
+      "uses": [
+        "Pain relief",
+        "Fever reduction",
+        "Anti-inflammatory",
+        "Blood thinning",
+        "Heart attack prevention"
+      ],
+      "side_effects": [
+        "Stomach irritation",
+        "Nausea",
+        "Bleeding risk",
+        "Tinnitus",
+        "Allergic reactions"
+      ],
+      "dosage_forms": [
+        "Tablet",
+        "Chewable tablet",
+        "Enteric-coated tablet",
+        "Effervescent tablet"
+      ],
+      "interactions": [
+        "Warfarin",
+        "Ibuprofen",
+        "Methotrexate",
+        "ACE inhibitors"
+      ],
+      "contraindications": [
+        "Children under 12",
+        "Active bleeding",
+        "Aspirin allergy",
+        "Last trimester pregnancy"
+      ],
+      "image_url": "",
+      "url": "https://www.drugs.com/aspirin.html"
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684705",
+    "id": "{\"name\":\"Tokyo Tower\"}",
+    "category": "tourist_attraction",
+    "sourceName": "Google Places",
+    "sourceUrl": "https://maps.googleapis.com",
+    "sourceEndpoint": "searchPlaces",
+    "searchPhrase": "Tokyo landmarks",
+    "trustScore": 7,
+    "trustTier": "free_structured",
+    "__v": 0,
+    "itemInfo": {
+      "name": "Tokyo Tower",
+      "description": "A communications and observation tower in the Shiba-koen district of Minato, Tokyo. At 332.9 metres, it is the second-tallest structure in Japan.",
+      "city": "Tokyo",
+      "country": "Japan",
+      "address": "4 Chome-2-8 Shibakoen, Minato City, Tokyo",
+      "rating": 4.5,
+      "rating_count": 48521,
+      "admission_price": 1200,
+      "currency": "JPY",
+      "is_free": false,
+      "recommended_duration": "1-2 hours",
+      "categories": [
+        "Observation Tower",
+        "Landmark",
+        "Tourist Attraction"
+      ],
+      "opening_hours": [
+        "9:00 AM - 11:00 PM daily"
+      ],
+      "website_url": "https://www.tokyotower.co.jp/en/",
+      "image_url": ""
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684706",
+    "id": "{\"name\":\"Bitcoin\"}",
+    "category": "crypto",
+    "sourceName": "CoinGecko",
+    "sourceUrl": "https://api.coingecko.com",
+    "sourceEndpoint": "searchCrypto",
+    "searchPhrase": "Bitcoin",
+    "trustScore": 8,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "name": "Bitcoin",
+      "symbol": "BTC",
+      "description": "Bitcoin is the first and most well-known cryptocurrency, created in 2009 by the pseudonymous Satoshi Nakamoto.",
+      "rank": 1,
+      "price_usd": 104250,
+      "market_cap_usd": 2060000000000,
+      "volume_24h_usd": 38500000000,
+      "change_24h_percent": 2.34,
+      "change_7d_percent": -1.15,
+      "all_time_high": 109000,
+      "circulating_supply": 19700000,
+      "total_supply": 19700000,
+      "max_supply": 21000000,
+      "blockchain": "Bitcoin",
+      "consensus_mechanism": "Proof of Work",
+      "launch_date": "2009-01-03",
+      "image_url": "",
+      "website_url": "https://bitcoin.org"
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684707",
+    "id": "{\"title\":\"Breaking Bad\"}",
+    "category": "tvshow",
+    "sourceName": "TMDB",
+    "sourceUrl": "https://api.themoviedb.org",
+    "sourceEndpoint": "searchTV",
+    "searchPhrase": "Breaking Bad",
+    "trustScore": 9,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "title": "Breaking Bad",
+      "description": "A chemistry teacher diagnosed with inoperable lung cancer turns to manufacturing and selling methamphetamine with a former student to secure his family's future.",
+      "first_air_date": "2008-01-20",
+      "last_air_date": "2013-09-29",
+      "status": "Ended",
+      "language": "en",
+      "season_count": 5,
+      "episode_count": 62,
+      "rating": 4.7,
+      "rating_count": 15234,
+      "genre_ids": [
+        "Drama",
+        "Crime",
+        "Thriller"
+      ],
+      "networks": [
+        "AMC"
+      ],
+      "creators": [
+        "Vince Gilligan"
+      ],
+      "cast": [
+        "Bryan Cranston",
+        "Aaron Paul",
+        "Anna Gunn",
+        "Dean Norris",
+        "Betsy Brandt"
+      ],
+      "is_adult": false,
+      "image_url": ""
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684708",
+    "id": "{\"title\":\"Machine Learning Specialization\"}",
+    "category": "course",
+    "sourceName": "Coursera API",
+    "sourceUrl": "https://api.coursera.org",
+    "sourceEndpoint": "searchCourses",
+    "searchPhrase": "Machine learning course",
+    "trustScore": 7,
+    "trustTier": "free_structured",
+    "__v": 0,
+    "itemInfo": {
+      "title": "Machine Learning Specialization",
+      "description": "A foundational online program covering supervised learning, unsupervised learning, and deep learning best practices by Andrew Ng.",
+      "instructor": "Andrew Ng",
+      "institution": "Stanford University",
+      "platform": "Coursera",
+      "url": "https://www.coursera.org/specializations/machine-learning",
+      "price": 49,
+      "currency": "USD",
+      "is_free": false,
+      "duration_hours": 80,
+      "level": "Beginner",
+      "language": "English",
+      "subjects": [
+        "Machine Learning",
+        "AI",
+        "Deep Learning",
+        "Neural Networks",
+        "Python"
+      ],
+      "rating": 4.8,
+      "rating_count": 178342,
+      "enrollment_count": 4200000,
+      "certificate_available": true,
+      "image_url": ""
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684710",
+    "id": "{\"title\":\"Web Summit 2025\"}",
+    "category": "event",
+    "sourceName": "Eventbrite API",
+    "sourceUrl": "https://www.eventbriteapi.com",
+    "sourceEndpoint": "searchEvents",
+    "searchPhrase": "Tech conferences 2025",
+    "trustScore": 7,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "title": "Web Summit 2025",
+      "name": "Web Summit 2025",
+      "description": "The largest technology conference in the world, bringing together Fortune 500 companies, groundbreaking startups, and world-class speakers.",
+      "image_url": "",
+      "event_type": "Conference",
+      "start_date": "2025-11-11",
+      "end_date": "2025-11-14",
+      "start_time": "09:00",
+      "end_time": "18:00",
+      "timezone": "WET",
+      "venue": "Altice Arena & FIL",
+      "address": "Rossio dos Olivais",
+      "city": "Lisbon",
+      "country": "Portugal",
+      "latitude": 38.7681,
+      "longitude": -9.0937,
+      "organizer": "Web Summit",
+      "url": "https://websummit.com",
+      "ticket_url": "https://websummit.com/tickets",
+      "price": 895,
+      "currency": "EUR",
+      "is_free": false,
+      "is_virtual": false,
+      "categories": [
+        "Technology",
+        "Startups",
+        "Innovation",
+        "Networking"
+      ],
+      "performers": [
+        "Satya Nadella",
+        "Tim Cook",
+        "Various Startups"
+      ],
+      "attendance_count": 70000
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684711",
+    "id": "{\"title\":\"Champions League Final 2025\"}",
+    "category": "sport_event",
+    "sourceName": "SportsData API",
+    "sourceUrl": "https://api.sportsdata.io",
+    "sourceEndpoint": "searchSportEvents",
+    "searchPhrase": "Champions League",
+    "trustScore": 8,
+    "trustTier": "paid_structured",
+    "__v": 0,
+    "itemInfo": {
+      "title": "UEFA Champions League Final 2025",
+      "name": "UCL Final 2025",
+      "description": "The annual final match of the UEFA Champions League, the top European club football competition.",
+      "image_url": "",
+      "sport": "Football",
+      "league": "UEFA Champions League",
+      "season": "2024-25",
+      "event_date": "2025-05-31",
+      "venue": "Allianz Arena",
+      "city": "Munich",
+      "country": "Germany",
+      "teams": [
+        "Real Madrid",
+        "Paris Saint-Germain"
+      ],
+      "participants": [],
+      "score": "2-1",
+      "status": "Completed",
+      "broadcast_url": "https://www.uefa.tv",
+      "ticket_url": "https://www.uefa.com/tickets"
+    }
+  },
+  {
+    "_id": "6a310953b999ff3986684709",
+    "id": "{\"name\":\"Golden Eagle\"}",
+    "category": "animal",
+    "sourceName": "iNaturalist",
+    "sourceUrl": "https://api.inaturalist.org",
+    "sourceEndpoint": "searchAnimals",
+    "searchPhrase": "Eagle",
+    "trustScore": 6,
+    "trustTier": "free_structured",
+    "__v": 0,
+    "itemInfo": {
+      "name": "Golden Eagle",
+      "common_name": "Golden Eagle",
+      "scientific_name": "Aquila chrysaetos",
+      "description": "One of the best-known birds of prey in the Northern Hemisphere. It is the most widely distributed species of eagle.",
+      "kingdom": "Animalia",
+      "phylum": "Chordata",
+      "class_name": "Aves",
+      "order": "Accipitriformes",
+      "family": "Accipitridae",
+      "genus": "Aquila",
+      "species": "A. chrysaetos",
+      "diet": "Carnivore",
+      "lifespan": "30+ years in wild",
+      "weight": "3.6-6.7 kg",
+      "height": "66-102 cm",
+      "conservation_status": "Least Concern",
+      "is_endangered": false,
+      "habitat": [
+        "Mountains",
+        "Cliffs",
+        "Open grassland",
+        "Tundra"
+      ],
+      "region": [
+        "North America",
+        "Eurasia",
+        "North Africa"
+      ],
+      "image_url": ""
+    }
+  }
+]

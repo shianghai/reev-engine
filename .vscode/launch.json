@@ -64,6 +64,56 @@
         {
             "type": "node",
             "request": "launch",
+            "name": "Debug API (tsx watch)",
+            "runtimeExecutable": "npx",
+            "runtimeArgs": ["tsx", "watch", "src/api/index.ts"],
+            "cwd": "${workspaceFolder}",
+            "skipFiles": [
+                "<node_internals>/**",
+                "**/node_modules/tsx/**",
+                "**/node_modules/get-tsconfig/**"
+            ],
+            "env": {
+                "NODE_ENV": "development",
+                "NODE_OPTIONS": "--enable-source-maps"
+            },
+            "sourceMaps": true,
+            "resolveSourceMapLocations": [
+                "${workspaceFolder}/**",
+                "!**/node_modules/**"
+            ],
+            "autoAttachChildProcesses": true,
+            "console": "integratedTerminal",
+            "restart": true
+        },
+        {
+            "type": "node",
+            "request": "launch",
+            "name": "Debug Consumer (tsx watch)",
+            "runtimeExecutable": "npx",
+            "runtimeArgs": ["tsx", "watch", "src/consumer/index.ts"],
+            "cwd": "${workspaceFolder}",
+            "skipFiles": [
+                "<node_internals>/**",
+                "**/node_modules/tsx/**",
+                "**/node_modules/get-tsconfig/**"
+            ],
+            "env": {
+                "NODE_ENV": "development",
+                "NODE_OPTIONS": "--enable-source-maps"
+            },
+            "sourceMaps": true,
+            "resolveSourceMapLocations": [
+                "${workspaceFolder}/**",
+                "!**/node_modules/**"
+            ],
+            "autoAttachChildProcesses": true,
+            "console": "integratedTerminal",
+            "restart": true
+        },
+        {
+            "type": "node",
+            "request": "launch",
             "name": "Debug API (compiled)",
             "skipFiles": [
                 "<node_internals>/**",

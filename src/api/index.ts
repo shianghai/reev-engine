@@ -5,6 +5,7 @@ import ConnectionManager from '../commons/services/connection_manager.js';
 import RabbitMQService from '../commons/services/rabbitmq_service.js';
 import { SearchEventBus } from '../commons/services/search_event_bus.js';
 import { SearchPublisher } from './publisher/search_publisher.js';
+import { initAdmin } from './controllers/admin_controller.js';
 import createApp from './server.js';
 import logger from '../commons/utils/logger.js';
 
@@ -25,7 +26,7 @@ async function main(): Promise<void> {
     const rabbit = RabbitMQService.getInstance();
     await rabbit.init();
 
-    // 4. Cross-process event bus (Redis pub/sub).
+    // 4. Cross-process event bus (RabbitMQ direct exchange).
     const eventBus = new SearchEventBus();
     await eventBus.init();
 
@@ -36,6 +37,9 @@ async function main(): Promise<void> {
     const server = app.listen(PORT, () => {
         logger.info({ port: PORT }, `Reev Engine API running on http://localhost:${PORT}`);
     });
+
+    // 6. Warm up the admin portal's items store (Mongo/sample fallback).
+    void initAdmin();
 
     const shutdown = async (): Promise<void> => {
         logger.info('API: shutting down...');

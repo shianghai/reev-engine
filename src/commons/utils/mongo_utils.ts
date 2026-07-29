@@ -2,8 +2,10 @@ import mongoose, { type Schema } from 'mongoose';
 import { getSchemaData } from './schema_utils.js';
 import logger from './logger.js';
 import schemaRegistry from '../schemas/schema_registry.js';
+import { PIPELINE_FIELDS } from '../pipeline/types.js';
 import type { TrustScoreConfig, SchemaMapperEntry } from '../types/config.js';
 import type { DbItemProps, CachedPhrase, ParsedApiResponse } from '../types/engine.js';
+import type { EntityStatus, Relationship } from '../types/entity.js';
 import type PhraseCache from '../classes/phrase_cache.js';
 import type { CategoryKey } from '../types/ai.js';
 
@@ -31,6 +33,43 @@ interface BuildReevItemResult {
     trustTier: string;
     schemaData: Record<string, unknown>;
     cleanDbProps: Omit<DbItemProps, 'trustScore'>;
+    // ── Entity / knowledge-graph fields (from the pipeline transport fields) ──
+    name?: string;
+    subcategory?: string;
+    confidence: number;
+    status: EntityStatus;
+    canonicalName: string | null;
+    aliases: string[];
+    relationships: Relationship[];
+}
+
+/** Trimmed non-empty string, else undefined. */
+function cleanStr(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const t = value.trim();
+    return t.length > 0 ? t : undefined;
+}
+
+/**
+ * Lifts the pipeline's transport fields (`_name`, `_subcategory`, …) off a raw
+ * item onto top-level entity columns. Falls back to `schemaData.name` for the
+ * display name so config-mapped `name` still lands even if a stage didn't run.
+ */
+function extractEntityFields(
+    item: Record<string, unknown>,
+    schemaData: Record<string, unknown>,
+): Pick<BuildReevItemResult, 'name' | 'subcategory' | 'confidence' | 'status' | 'canonicalName' | 'aliases' | 'relationships'> {
+    const status = item[PIPELINE_FIELDS.status];
+    const confidence = item[PIPELINE_FIELDS.confidence];
+    return {
+        name: cleanStr(item[PIPELINE_FIELDS.name]) ?? cleanStr(schemaData['name']),
+        subcategory: cleanStr(item[PIPELINE_FIELDS.subcategory]),
+        confidence: typeof confidence === 'number' ? confidence : 1,
+        status: (status === 'needs_review' || status === 'unknown' || status === 'ok') ? status : 'ok',
+        canonicalName: cleanStr(item[PIPELINE_FIELDS.canonicalName]) ?? null,
+        aliases: Array.isArray(item[PIPELINE_FIELDS.aliases]) ? (item[PIPELINE_FIELDS.aliases] as string[]) : [],
+        relationships: Array.isArray(item[PIPELINE_FIELDS.relationships]) ? (item[PIPELINE_FIELDS.relationships] as Relationship[]) : [],
+    };
 }
 
 // ─── validateExtractedData ───────────────────────────────────────────────────
@@ -123,7 +162,15 @@ export function buildReevItem(
     const id = constructId({ ...item, ...dbItemProps }, _idProps);
     const { trustScore: _ts, ...cleanDbProps } = dbItemProps;
 
-    return { id, category: itemCategory, trustScore: finalTrustScore, trustTier: finalTrustTier, schemaData, cleanDbProps };
+    return {
+        id,
+        category: itemCategory,
+        trustScore: finalTrustScore,
+        trustTier: finalTrustTier,
+        schemaData,
+        cleanDbProps,
+        ...extractEntityFields(item, schemaData),
+    };
 }
 
 // ─── computeBlendedTrustScore ────────────────────────────────────────────────
@@ -206,6 +253,14 @@ export async function saveResponse(
             trustTier: built.trustTier,
             itemInfo: { ...built.schemaData },
             schema: built.schemaData ? Object.keys(built.schemaData) : [],
+            // ── Entity / knowledge-graph fields ──
+            name: built.name,
+            subcategory: built.subcategory,
+            confidence: built.confidence,
+            status: built.status,
+            canonicalName: built.canonicalName,
+            aliases: built.aliases,
+            relationships: built.relationships,
         };
     });
 

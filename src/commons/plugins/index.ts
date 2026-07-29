@@ -23,4 +23,4 @@ export { CredentialManager } from './credential_manager.js';
 export { buildSchema, buildPluginSchemas } from './schema_builder.js';
 export { default as GenericApiWrapper } from './generic_wrapper.js';
 export { PluginRegistry } from './plugin_registry.js';
-export { PluginWatcher } from './plugin_watcher.js';
+export { FileWatcher } from './file_watcher.js';

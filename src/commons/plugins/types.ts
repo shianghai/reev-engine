@@ -104,6 +104,12 @@ export type PluginTransformerFn = (items: Record<string, unknown>[]) => Record<s
 export interface PluginEndpoint {
     name: string;
     category: string;
+    /**
+     * Finer classification for items from this endpoint (e.g. "Movie", "Person").
+     * Populated onto the persisted entity's `subcategory` for non-ai sources;
+     * ai_enriched sources derive it via AI instead.
+     */
+    subcategory?: string;
     path: string;
     method: 'GET' | 'POST';
     params?: Record<string, string>;
@@ -166,5 +172,10 @@ export interface PluginManifest {
     lookups?: Record<string, PluginLookup>;
     behavior?: PluginBehavior;
     endpoints: PluginEndpoint[];
-    schemas: PluginSchema[];
+    /**
+     * @deprecated Plugins no longer declare their own schemas. Each endpoint's
+     * `category` references a built-in schema in the schema registry (or
+     * "inferenced" for AI classification). Kept optional for backward compat.
+     */
+    schemas?: PluginSchema[];
 }

@@ -71,6 +71,16 @@ export interface WorkerTask {
     persist?: boolean;
     /** Whether to stream intermediate results back to the main thread. Default: false */
     stream?: boolean;
+    /**
+     * When true, the worker runs in searchId-scoped paginated mode: it fetches
+     * only `pageSize` items (its portion) starting from the cursor cached for
+     * this (searchId, endpoint), posts them once, and stores the advanced cursor.
+     */
+    paginate?: boolean;
+    /** This endpoint's portion of the requested page size. Paginated mode only. */
+    pageSize?: number;
+    /** True on the first request of a session — the worker resets its cursor to page 1. */
+    fresh?: boolean;
 }
 
 // ─── Environment ─────────────────────────────────────────────────────────────

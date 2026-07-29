@@ -7,7 +7,7 @@ import type { SearchBusEvent } from '../../commons/services/search_event_bus.js'
  * GET /api/search/stream?q=<query>
  *
  * Server-Sent Events endpoint. Publishes a streaming search task to the
- * consumer over RabbitMQ, then subscribes to the per-search Redis pub/sub
+ * consumer over RabbitMQ, then subscribes to the per-search event bus
  * channel and forwards `data` / `error` / `complete` events to the client.
  *
  * Event types written to the SSE stream:

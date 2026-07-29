@@ -1,35 +1,27 @@
 name: tmdb
-displayName: The Movie Database
+displayName: TMDB Movie Database
 version: 1.0.0
 enabled: false
-
 auth:
   type: query_param
   paramName: api_key
   envVar: TMDB_API_KEY
-
+behavior:
+  type: standard
 baseUrl: https://api.themoviedb.org/3
-
 trustScore:
-  source: 9.0
+  source: 9
   tier: paid_community
-
-idProps: [title, id, category, source] 
-
+idProps:
+  - title
+  - id
+  - category
+  - source
 persist: true
-
-lookups:
-  genres:
-    path: /genre/movie/list
-    params:
-      language: en-US
-    responsePath: genres
-    keyField: id
-    valueField: name
-
 endpoints:
   - name: searchMovie
     category: movie
+    subcategory: Movie
     path: /search/movie
     method: GET
     params:
@@ -47,11 +39,12 @@ endpoints:
     fieldTransforms:
       poster_path:
         type: prefix
-        value: "https://image.tmdb.org/t/p/original"
+        value: https://image.tmdb.org/t/p/original
       genre_ids:
         type: lookup_map
         lookup: genres
     schemaMapper:
+      - name: title
       - title: title
       - image_url: poster_path
       - description: overview
@@ -61,9 +54,9 @@ endpoints:
       - original_language: original_language
       - popularity: popularity
       - genre_ids: genre_ids
-
   - name: searchPeople
     category: person
+    subcategory: Person
     path: /search/person
     method: GET
     params:
@@ -81,30 +74,18 @@ endpoints:
     fieldTransforms:
       profile_path:
         type: prefix
-        value: "https://image.tmdb.org/t/p/original"
+        value: https://image.tmdb.org/t/p/original
     schemaMapper:
+      - name: name
       - title: name
       - image_url: profile_path
       - description: known_for_department
-
-schemas:
-  - key: movie
-    description: "Films, movies, cinema — narrative or documentary"
-    fields:
-      title: String
-      image_url: String
-      description: String
-      release_date: String
-      vote_average: Number
-      vote_count: Number
-      original_language: String
-      popularity: Number
-      genre_ids: "[String]"
-
-  - key: person
-    description: "Actors, directors, crew members — people in entertainment"
-    fields:
-      title: String
-      image_url: String
-      description: String
-      popularity: Number
+schemas: []
+lookups:
+  genres:
+    path: /genre/movie/list
+    params:
+      language: en-US
+    responsePath: genres
+    keyField: id
+    valueField: name

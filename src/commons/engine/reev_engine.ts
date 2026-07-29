@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import logger from '../utils/logger.js';
 import { config } from '../config.js';
 import type { WorkerTask } from '../types/config.js';
+import dotenv from 'dotenv';
 import type {
     SearchResult,
     SearchStatus,
@@ -16,6 +17,31 @@ import type {
     SearchDataEvent,
     SearchSavedEvent,
 } from '../types/engine.js';
+
+/** Options for {@link ReevEngine.search}. */
+export interface EngineSearchOptions {
+    /** Force non-persisting (live) mode when explicitly `false`. */
+    persist?: boolean;
+    /** Restrict the search to these plugin (category) names. Empty/omitted = all. */
+    sources?: string[];
+    /**
+     * Enables searchId-scoped distributed pagination (live mode only): `pageSize`
+     * items are split evenly across the participating source-endpoints, and each
+     * resumes from its cached cursor. `fresh` resets those cursors (page 1).
+     */
+    pagination?: { pageSize: number; fresh: boolean };
+}
+
+/**
+ * Splits `total` items as evenly as possible across `n` buckets, handing the
+ * remainder to the leading buckets. `distributePortions(30, 4)` → `[8, 8, 7, 7]`.
+ */
+function distributePortions(total: number, n: number): number[] {
+    if (n <= 0) return [];
+    const base = Math.floor(total / n);
+    let remainder = total % n;
+    return Array.from({ length: n }, () => base + (remainder-- > 0 ? 1 : 0));
+}
 
 /**
  * The core search aggregation engine.
@@ -57,8 +83,12 @@ export default class ReevEngine extends EventEmitter {
     /**
      * Runs a search query across all configured APIs and endpoints.
      * Resolves when all tasks are dispatched (NOT when all are complete).
+     *
+     * `opts.persist === false` forces every task into non-persisting (live)
+     * mode regardless of each plugin's manifest `persist` flag. It never forces
+     * persistence on — a plugin that opts out (`persist: false`) always stays live.
      */
-    search(query: string, searchIdOverride?: string): Promise<SearchResult> {
+    search(query: string, searchIdOverride?: string, opts: EngineSearchOptions = {}): Promise<SearchResult> {
         return new Promise((resolve, reject) => {
             try {
                 // Backpressure: reject if too many concurrent searches
@@ -75,14 +105,55 @@ export default class ReevEngine extends EventEmitter {
                 const errors: SearchErrorEvent[] = [];
                 const handles: TaskHandle[] = [];
 
-                // Count total tasks from plugins
-                const pluginCategories = this.pluginRegistry.getApiCategories();
+                // Restrict to the selected sources (plugin/category names) when provided.
+                const pluginCategories = this.pluginRegistry.getApiCategories().filter(
+                    (c) => !opts.sources || opts.sources.length === 0 || opts.sources.includes(c.name),
+                );
+
+                // Phase 1: resolve every runnable endpoint task (after config checks)
+                // so the page-size split is distributed over the real task count.
+                const runnable: Array<{ task: WorkerTask; pool: WorkerPool; endPointName: string; apiName: string }> = [];
                 for (const category of pluginCategories) {
+                    const pluginName = category.name;
+                    const pluginConfig = this.pluginRegistry.getPluginConfig(pluginName);
+                    if (!pluginConfig) {
+                        logger.info({ plugin: pluginName }, 'No config found for plugin');
+                        continue;
+                    }
+                    const pool = this.apiWorkerPools[pluginName];
+                    if (!pool) {
+                        logger.error({ apiName: pluginName }, 'No worker pool for plugin API');
+                        continue;
+                    }
                     for (const api of category.apiList) {
-                        totalTasks += api.endpoints.length;
+                        for (const endPoint of api.endpoints) {
+                            const pluginEndpoint = this.pluginRegistry.getEndpointConfig(pluginName, endPoint.name);
+                            if (!pluginEndpoint) {
+                                logger.error({ plugin: pluginName, endPointName: endPoint.name }, 'No endpoint config for plugin');
+                                continue;
+                            }
+                            const task: WorkerTask = {
+                                searchId,
+                                categoryName: pluginName,
+                                apiName: api.name,
+                                endPointName: endPoint.name,
+                                baseUrl: api.baseUrl,
+                                query,
+                                _idProps: api._idProps,
+                                schemaMapper: api.schemaMapper,
+                                trustScore: api.trustScore,
+                                pluginConfig,
+                                pluginEndpoint,
+                                // A per-request `persist: false` override forces live mode;
+                                // otherwise the plugin's own manifest flag decides.
+                                persist: opts.persist === false ? false : pluginConfig.persist !== false,
+                            };
+                            runnable.push({ task, pool, endPointName: endPoint.name, apiName: api.name });
+                        }
                     }
                 }
 
+                totalTasks = runnable.length;
                 if (totalTasks === 0) {
                     resolve({ searchId, totalTasks: 0 });
                     return;
@@ -152,65 +223,35 @@ export default class ReevEngine extends EventEmitter {
                     }
                 };
 
-                // Dispatch plugin-based tasks
-                for (const category of pluginCategories) {
-                    const pluginName = category.name;
+                // Distribute the requested page size across the runnable sources.
+                const paginate = opts.pagination != null && opts.persist === false;
+                const portions = paginate ? distributePortions(opts.pagination!.pageSize, runnable.length) : null;
 
-                    for (const api of category.apiList) {
-                        const pool = this.apiWorkerPools[pluginName];
-                        if (!pool) {
-                            logger.error({ apiName: pluginName }, 'No worker pool for plugin API');
-                            continue;
-                        }
-
-                        const pluginConfig = this.pluginRegistry.getPluginConfig(pluginName);
-                        if (!pluginConfig) {
-                            logger.info({ plugin: pluginName }, 'No config found for plugin');
-                            continue;
-                        }
-
-                        for (const endPoint of api.endpoints) {
-                            const pluginEndpoint = this.pluginRegistry.getEndpointConfig(pluginName, endPoint.name);
-                            if (!pluginEndpoint) {
-                                logger.error({ plugin: pluginName, endPointName: endPoint.name }, 'No endpoint config for plugin');
-                                continue;
-                            }
-
-                            const task: WorkerTask = {
-                                searchId,
-                                categoryName: pluginName,
-                                apiName: api.name,
-                                endPointName: endPoint.name,
-                                baseUrl: api.baseUrl,
-                                query,
-                                _idProps: api._idProps,
-                                schemaMapper: api.schemaMapper,
-                                trustScore: api.trustScore,
-                                pluginConfig,
-                                pluginEndpoint,
-                                persist: pluginConfig.persist !== false,
-                            };
-
-                            const handle = pool.runTask(
-                                task,
-                                (err, result) => {
-                                    // Collect live results from persist:false plugins
-                                    if (task.persist === false && result && typeof result === 'object') {
-                                        const msg = result as Record<string, unknown>;
-                                        if (msg.type === 'results' && Array.isArray(msg.data)) {
-                                            const live = this.liveResults.get(searchId);
-                                            if (live) live.push(...(msg.data as Record<string, unknown>[]));
-                                        }
-                                    }
-                                    onTaskComplete(endPoint.name, api.name, err, result);
-                                },
-                                (msg) => onWorkerProgress(api.name, endPoint.name, msg),
-                            );
-
-                            handles.push(handle);
-                        }
+                runnable.forEach((entry, i) => {
+                    if (paginate && portions) {
+                        entry.task.paginate = true;
+                        entry.task.pageSize = portions[i];
+                        entry.task.fresh = opts.pagination!.fresh === true;
                     }
-                }
+
+                    const handle = entry.pool.runTask(
+                        entry.task,
+                        (err, result) => {
+                            // Collect live results from persist:false plugins
+                            if (entry.task.persist === false && result && typeof result === 'object') {
+                                const msg = result as Record<string, unknown>;
+                                if (msg.type === 'results' && Array.isArray(msg.data)) {
+                                    const live = this.liveResults.get(searchId);
+                                    if (live) live.push(...(msg.data as Record<string, unknown>[]));
+                                }
+                            }
+                            onTaskComplete(entry.endPointName, entry.apiName, err, result);
+                        },
+                        (msg) => onWorkerProgress(entry.apiName, entry.endPointName, msg),
+                    );
+
+                    handles.push(handle);
+                });
 
                 resolve({ searchId, totalTasks });
             } catch (error) {
@@ -400,6 +441,36 @@ export default class ReevEngine extends EventEmitter {
             this.apiWorkerPools[name] = new WorkerPool(numThreads, '../processors/api_processor.ts');
             logger.info({ plugin: name, threads: numThreads }, 'Created worker pool for plugin');
         }
+    }
+
+    /**
+     * Reloads environment variables.
+     */
+    async reloadEnv(): Promise<void> {
+        let envFile = process.cwd() + '/.env';
+         const result = dotenv.config({
+            path: envFile,
+            override: true,
+        });
+
+        if (result.error) {
+            logger.error(
+                {
+                    err: result.error,
+                    file: envFile,
+                },
+                'Failed to reload environment variables'
+            );
+
+            return;
+        }
+
+        logger.info(
+            {
+                file: envFile,
+            },
+            'Environment variables reloaded'
+        );
     }
 
     /**

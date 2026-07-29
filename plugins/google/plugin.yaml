@@ -2,23 +2,10 @@ name: google
 displayName: Google Custom Search
 version: 1.0.0
 enabled: false
-
 auth:
   type: none
   paramName: key
   envVar: GOOGLE_CUSTOM_SEARCH_API_KEY
-
-baseUrl: https://customsearch.googleapis.com
-
-trustScore:
-  source: 7.0
-  tier: free_structured
-  aiEnriched: 8.0
-
-idProps: [title, url, source]
-
-persist: true
-
 behavior:
   type: ai_enriched
   crawl:
@@ -28,11 +15,25 @@ behavior:
     maxContentLength: 500000000
     maxTextLength: 80000000
   imageUrlFallback:
-    sourcePath: [pagemap, cse_image, "0", src]
+    sourcePath:
+      - pagemap
+      - cse_image
+      - "0"
+      - src
     fallbackFromMeta: ogImage
-
+baseUrl: https://customsearch.googleapis.com
+trustScore:
+  source: 7
+  tier: free_structured
+  aiEnriched: 8
+idProps:
+  - title
+  - url
+  - source
+persist: true
 endpoints:
   - name: searchGoogle
+    category: inferenced
     path: /customsearch/v1
     method: GET
     params:
@@ -46,19 +47,34 @@ endpoints:
       param: start
       responsePaths:
         results: items
-        totalResults: [queries, request, "0", totalResults]
-        nextPage: [queries, nextPage, "0", startIndex]
+        totalResults:
+          - queries
+          - request
+          - "0"
+          - totalResults
+        nextPage:
+          - queries
+          - nextPage
+          - "0"
+          - startIndex
       itemsPerPage: 10
       maxPages: 10
       totalResultsType: string
     schemaMapper:
-      - image_url: [pagemap, cse_image, src]
+      - image_url:
+          - pagemap
+          - cse_image
+          - src
       - description: snippet
       - title: title
       - has_video: video
-      - thumbnail_url: [pagemap, cse_thumbnail, src]
-      - video_url: [videoobject, url]
+      - thumbnail_url:
+          - pagemap
+          - cse_thumbnail
+          - src
+      - video_url:
+          - videoobject
+          - url
       - display_url: displayLink
       - url: link
-
 schemas: []

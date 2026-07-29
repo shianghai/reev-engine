@@ -30,6 +30,12 @@ export interface ClassifyAndExtractParams {
     pageText: string;
     pageMeta: PageMeta;
     searchResult: GoogleSearchResultItem;
+    /**
+     * The endpoint's declared category. When it is a concrete registry schema,
+     * that schema is used directly. When omitted or "inferenced", the AI
+     * classifies the content into a registry category first.
+     */
+    category?: string;
 }
 
 export interface ClassifyAndExtractResult {

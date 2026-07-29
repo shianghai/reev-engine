@@ -80,8 +80,26 @@ export const config = Object.freeze({
     RABBITMQ_URL: optional('RABBITMQ_URL', 'amqp://localhost'),
     /** Queue name used to dispatch search tasks from API → Consumer. */
     RABBITMQ_SEARCH_QUEUE: optional('RABBITMQ_SEARCH_QUEUE', 'reev.search.requests'),
+    /** Direct exchange used for the cross-process search event bus (Consumer → API). */
+    RABBITMQ_EVENTS_EXCHANGE: optional('RABBITMQ_EVENTS_EXCHANGE', 'reev.search.events'),
     /** Prefetch count for the consumer (concurrent search tasks). */
     RABBITMQ_PREFETCH: optionalInt('RABBITMQ_PREFETCH', 4),
+    /** Number of successful parsed results after which the consumer ACKs (drops)
+     *  the current search message so it is not re-consumed. 0 = disabled (wait for
+     *  search:complete as before). */
+    SEARCH_SUCCESS_ACK_LIMIT: optionalInt('SEARCH_SUCCESS_ACK_LIMIT', 0),
+
+    // ── Admin Portal ───────────────────────────────────────────────────
+    /** Max connections in the admin portal's dedicated Mongo pool. Kept small so
+     *  low-priority admin queries can never starve the client-facing pool
+     *  (MONGO_POOL_SIZE) — a bulkhead around the hot search path. */
+    ADMIN_MONGO_POOL_SIZE: optionalInt('ADMIN_MONGO_POOL_SIZE', 3),
+    /** Server-selection timeout (ms) for the admin Mongo pool. Short so the portal
+     *  fails fast to its bundled sample dataset when Mongo is unreachable. */
+    ADMIN_MONGO_TIMEOUT_MS: optionalInt('ADMIN_MONGO_TIMEOUT_MS', 3_000),
+    /** Idle connections in the admin pool are closed after this many ms, so a
+     *  rarely-used portal holds no sockets open against the server. */
+    ADMIN_MONGO_IDLE_MS: optionalInt('ADMIN_MONGO_IDLE_MS', 60_000),
 });
 
 export type AppConfig = typeof config;

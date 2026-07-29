@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { getCategoryList, getCategoryFields, getCategoryKeys } from '../schemas/schema_registry.js';
+import { INFERENCED_CATEGORY } from '../plugins/manifest_validator.js';
 import logger from '../utils/logger.js';
 import { TokenBucket } from '../utils/rate_limiter.js';
 import { config } from '../config.js';
@@ -12,7 +13,6 @@ import type {
     AIContext,
     ChatCompletionOptions,
 } from '../types/ai.js';
-import { string } from 'zod';
 
 /**
  * MCP-style AI service that analyses crawled page content,
@@ -72,11 +72,14 @@ export default class AIService {
         if (!params.pageText || params.pageText.trim().length < 50) return null;
 
         try {
-            const category = await this._classifyContent(params);
+            // If the endpoint pins a concrete registry category, use it directly;
+            // only "inferenced" (or an unset category) asks the AI to classify.
+            const pinned = params.category && params.category !== INFERENCED_CATEGORY ? params.category : null;
+            const category = pinned && getCategoryFields(pinned) ? (pinned as CategoryKey) : await this._classifyContent(params);
             const fields = getCategoryFields(category);
 
             if (!fields) {
-                return { category: 'google', extractedData: null, aiContext: null };
+                return { category: 'Unknown', extractedData: null, aiContext: null };
             }
 
             const { extractedData, aiContext } = await this._extractFields({
@@ -107,7 +110,7 @@ ${categoryListStr}
 
 Rules:
 - Pick the single BEST category that describes the primary entity/subject of the page in relation to the search query.
-- Use "google" ONLY as a last resort when no other category fits.
+-- Use "Unknown" ONLY as a last resort when no other category fits.
 - Respond with valid JSON only — no markdown, no explanation.
 
 Response format:
@@ -132,16 +135,16 @@ Classify this page into the best entity category.`;
                 max_tokens: 200,
             });
 
-            if (!response) return 'google';
+            if (!response) return 'Unknown';
             const parsed = JSON.parse(response) as { category?: string };
             const key = (parsed.category || '').toLowerCase().trim();
-            return this._categoryKeys.includes(key as CategoryKey) ? (key as CategoryKey) : 'google';
+            return this._categoryKeys.includes(key as CategoryKey) ? (key as CategoryKey) : 'Unknown';
         } catch (error: unknown) {
             logger.error(
                 { error: (error as Error).message },
                 'AIService._classifyContent: failed to parse JSON response',
             );
-            return 'google';
+            return 'Unknown';
         }
     }
 

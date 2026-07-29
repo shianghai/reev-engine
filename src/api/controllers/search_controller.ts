@@ -8,7 +8,7 @@ import type { SearchEventBus, SearchBusEvent } from '../../commons/services/sear
 /**
  * Maximum delay (ms) the controller will wait before querying the DB.
  * Short-circuited as soon as the consumer publishes a `saved` (count > 0)
- * or `complete` event on the per-search Redis channel.
+ * or `complete` event on the per-search event bus channel.
  */
 const SEARCH_WAIT_MS = config.SEARCH_WAIT_MS;
 
@@ -16,7 +16,7 @@ const SEARCH_WAIT_MS = config.SEARCH_WAIT_MS;
  * Resolves as soon as the consumer publishes a `saved` (with count > 0)
  * or `complete` event for `searchId`, or `timeoutMs` elapses.
  */
-async function waitForFirstSave(
+export async function waitForFirstSave(
     bus: SearchEventBus,
     searchId: string,
     timeoutMs: number,

@@ -71,7 +71,7 @@ export default class EndPointHandler extends EventEmitter {
                         await this.responseEmitter(retryResponse.data);
                     }
                 } catch (error) {
-                    logger.error({ error }, 'Error after retries exhausted for endpoint: ' + this.endpointName);
+                    logger.error({ err: error }, 'Error after retries exhausted for endpoint: ' + this.endpointName);
                 }
             } else {
                 throw response.data;
@@ -84,7 +84,7 @@ export default class EndPointHandler extends EventEmitter {
             } else if (axiosErr.request) {
                 logger.error({ code: axiosErr.code }, 'Request error (no response) for endpoint: ' + this.endpointName);
             } else {
-                logger.error({ error }, 'Unexpected error in handleRequestMethod for endpoint: ' + this.endpointName);
+                logger.error({ err: error }, 'Unexpected error in handleRequestMethod for endpoint: ' + this.endpointName);
             }
 
             this.emit('done');
@@ -97,7 +97,7 @@ export default class EndPointHandler extends EventEmitter {
             try {
                 await listener(response);
             } catch (error) {
-                logger.error({ error }, 'Error in data listener for endpoint: ' + this.endpointName);
+                logger.error({ err: error }, 'Error in data listener for endpoint: ' + this.endpointName);
             }
         }
     }

@@ -1,0 +1,58 @@
+/**
+ * Pluggable item-processing pipeline.
+ *
+ * A pipeline is an ordered list of {@link PipelineStage}s. Each stage receives
+ * the whole batch of parsed items for one page and returns them (usually the
+ * same array, mutated) after performing one action — extracting a name,
+ * classifying a type, deriving relationships, etc. New behaviour is added by
+ * writing a stage and registering it in `default_pipeline.ts`.
+ *
+ * Stages communicate their output by attaching underscore-prefixed transport
+ * fields to each raw item (the same convention the AI enrichment already uses
+ * with `_classifiedCategory`/`_extractedData`). Persistence lifts these onto
+ * top-level document columns; see {@link PIPELINE_FIELDS}.
+ */
+
+import type { SchemaMapperEntry } from '../types/config.js';
+
+/** Transport-field keys attached to items by stages and read at persist time. */
+export const PIPELINE_FIELDS = {
+    name: '_name',
+    subcategory: '_subcategory',
+    confidence: '_confidence',
+    status: '_status',
+    relationships: '_relationships',
+    aliases: '_aliases',
+    canonicalName: '_canonicalName',
+} as const;
+
+/** Read-only context shared with every stage for one endpoint's page of items. */
+export interface PipelineContext {
+    searchId: string;
+    apiName: string;
+    endpointName: string;
+    query: string;
+    /** Plugin behaviour: `ai_enriched` sources classify with AI; `standard` use config. */
+    behaviorType: 'standard' | 'ai_enriched';
+    /** Configured/classified base category (the coarse "type"). */
+    category: string;
+    /** Per-endpoint configured subcategory (non-ai sources). */
+    subcategory?: string;
+    schemaMapper: SchemaMapperEntry[];
+    /** The `schemaMapper` entry that yields `name`, if the manifest declares one. */
+    nameMapping?: string | string[];
+    /** Whether AI extraction is available (an API key is configured). */
+    aiEnabled: boolean;
+}
+
+/** A single pluggable step in the pipeline. */
+export interface PipelineStage {
+    /** Stable identifier used in logs. */
+    readonly name: string;
+    /**
+     * Transform the batch. Should return the (usually same) items array. May be
+     * a no-op. Must not throw for expected failures — the runner guards stages,
+     * but a stage should degrade gracefully (leave items unchanged).
+     */
+    process(items: Record<string, unknown>[], ctx: PipelineContext): Promise<Record<string, unknown>[]>;
+}

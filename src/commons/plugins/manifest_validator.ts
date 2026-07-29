@@ -3,7 +3,11 @@
  */
 
 import type { PluginManifest } from './types.js';
+import { isValidCategoryKey, getCategoryFields } from '../schemas/schema_registry.js';
 import logger from '../utils/logger.js';
+
+/** Sentinel category for AI-classified endpoints: the schema is chosen at runtime. */
+export const INFERENCED_CATEGORY = 'inferenced';
 
 export interface ValidationResult {
     valid: boolean;
@@ -28,6 +32,141 @@ function isValidUrl(url: string): boolean {
 function checkEnvVar(envVarName: string, warnings: string[]): void {
     if (!process.env[envVarName]) {
         warnings.push(`Environment variable "${envVarName}" is not set`);
+    }
+}
+
+/**
+ * Reserved top-level entity fields that a schemaMapper may target even though
+ * they aren't part of a category's itemInfo schema — they map onto the entity's
+ * own columns (e.g. the display `name`).
+ */
+const RESERVED_ENTITY_MAPPER_FIELDS = new Set(['name', 'subcategory']);
+
+/** Warn for any schemaMapper target field not present in the resolved schema. */
+function warnUnknownMapperFields(
+    name: unknown,
+    schemaMapper: Record<string, unknown>[],
+    knownFields: string[],
+    category: string,
+    warnings: string[],
+): void {
+    const known = new Set(knownFields);
+    for (const entry of schemaMapper) {
+        if (!entry || typeof entry !== 'object') continue;
+        for (const targetField of Object.keys(entry)) {
+            if (RESERVED_ENTITY_MAPPER_FIELDS.has(targetField)) continue;
+            if (!known.has(targetField)) {
+                warnings.push(
+                    `Endpoint "${name}": schemaMapper field "${targetField}" is not defined in the "${category}" schema`,
+                );
+            }
+        }
+    }
+}
+
+/**
+ * Validate a plugin's own `schemas` block. These are only used as a fallback
+ * for `persist: false` plugins — for persisted plugins they are ignored (the
+ * schema registry is authoritative), so their presence is flagged.
+ */
+function validatePluginSchemas(
+    schemas: Array<Record<string, unknown>>,
+    persist: boolean,
+    errors: string[],
+    warnings: string[],
+): void {
+    if (schemas.length === 0) return;
+
+    if (persist) {
+        warnings.push(
+            'Plugin-defined "schemas" are ignored when persist is true — persisted ' +
+            'results map into schema-registry categories. Remove them or set persist: false.',
+        );
+    }
+
+    for (const s of schemas) {
+        if (typeof s['key'] !== 'string') errors.push('Each schema must have a "key" string');
+        if (typeof s['description'] !== 'string') errors.push('Each schema must have a "description" string');
+
+        const fields = s['fields'] as Record<string, unknown> | undefined;
+        if (fields && typeof fields === 'object') {
+            for (const [fieldName, fieldType] of Object.entries(fields)) {
+                const typeStr = typeof fieldType === 'string' ? fieldType : String(fieldType);
+                if (!VALID_SCHEMA_FIELD_TYPES.includes(typeStr as typeof VALID_SCHEMA_FIELD_TYPES[number])) {
+                    warnings.push(`Schema "${String(s['key'])}": unknown field type "${typeStr}" for field "${fieldName}"`);
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Validate an endpoint's `category` / `schemaMapper` under the persistence policy:
+ *
+ *   - **persist: true** — results are written to the shared `reevitems`
+ *     collection, so the endpoint MUST provide a `schemaMapper`, and its
+ *     `category` must be a schema-registry category (or "inferenced" for AI
+ *     classification). schemaMapper fields are checked against that registry schema.
+ *   - **persist: false** — results are returned live and never stored, so the
+ *     plugin may define its own `schemas` in the manifest and reference one by
+ *     `category`. schemaMapper (if present) is checked against that local schema.
+ *
+ * schemaMapper field mismatches are warnings (built-in schemas are non-strict).
+ */
+function validateEndpointCategory(
+    ep: Record<string, unknown>,
+    persist: boolean,
+    pluginSchemas: Array<Record<string, unknown>>,
+    errors: string[],
+    warnings: string[],
+): void {
+    const name = ep['name'];
+    const category = ep['category'];
+
+    if (typeof category !== 'string' || category.trim().length === 0) {
+        errors.push(`Endpoint "${name}": "category" is required`);
+        return;
+    }
+
+    const schemaMapper = Array.isArray(ep['schemaMapper']) ? (ep['schemaMapper'] as Record<string, unknown>[]) : null;
+
+    if (persist) {
+        // Persisted sources must always provide a schemaMapper.
+        if (!schemaMapper || schemaMapper.length === 0) {
+            errors.push(`Endpoint "${name}": schemaMapper is required when persist is true`);
+        }
+        if (category === INFERENCED_CATEGORY) return; // AI classifies into a registry schema at runtime
+        if (!isValidCategoryKey(category)) {
+            errors.push(
+                `Endpoint "${name}": category "${category}" is not a registered schema. ` +
+                `Use "${INFERENCED_CATEGORY}" for AI-classified sources, or a schema registry category ` +
+                `(a plugin-defined schema is only allowed when persist is false).`,
+            );
+            return;
+        }
+        const fields = getCategoryFields(category);
+        if (fields && schemaMapper) warnUnknownMapperFields(name, schemaMapper, Object.keys(fields), category, warnings);
+        return;
+    }
+
+    // persist === false: may fall back to a schema defined in this manifest.
+    if (category === INFERENCED_CATEGORY) return;
+
+    const registryFields = getCategoryFields(category);
+    const localSchema = pluginSchemas.find((s) => s?.['key'] === category);
+    if (!registryFields && !localSchema) {
+        errors.push(
+            `Endpoint "${name}": category "${category}" is not a registered schema ` +
+            `or a schema defined in this plugin's "schemas".`,
+        );
+        return;
+    }
+
+    if (schemaMapper) {
+        const knownFields = registryFields
+            ? Object.keys(registryFields)
+            : Object.keys((localSchema!['fields'] as Record<string, unknown>) ?? {});
+        warnUnknownMapperFields(name, schemaMapper, knownFields, category, warnings);
     }
 }
 
@@ -145,6 +284,8 @@ export function validateManifest(manifest: unknown): ValidationResult {
     if (!Array.isArray(m['endpoints']) || m['endpoints'].length === 0) {
         errors.push('endpoints must be a non-empty array');
     } else {
+        const persist = m['persist'] !== false; // default true
+        const pluginSchemas = Array.isArray(m['schemas']) ? (m['schemas'] as Array<Record<string, unknown>>) : [];
         for (const ep of m['endpoints'] as Record<string, unknown>[]) {
             if (typeof ep['name'] !== 'string') errors.push('Each endpoint must have a "name" string');
             if (typeof ep['path'] !== 'string') errors.push('Each endpoint must have a "path" string');
@@ -171,25 +312,17 @@ export function validateManifest(manifest: unknown): ValidationResult {
                     errors.push(`Endpoint "${ep['name']}": transformer must be a non-empty string`);
                 }
             }
-        }
-    }
 
-    // ── Schemas ──
-    if (m['schemas'] && Array.isArray(m['schemas'])) {
-        for (const s of m['schemas'] as Record<string, unknown>[]) {
-            if (typeof s['key'] !== 'string') errors.push('Each schema must have a "key" string');
-            if (typeof s['description'] !== 'string') errors.push('Each schema must have a "description" string');
-
-            const fields = s['fields'] as Record<string, unknown> | undefined;
-            if (fields && typeof fields === 'object') {
-                for (const [fieldName, fieldType] of Object.entries(fields)) {
-                    const typeStr = typeof fieldType === 'string' ? fieldType : String(fieldType);
-                    if (!VALID_SCHEMA_FIELD_TYPES.includes(typeStr as typeof VALID_SCHEMA_FIELD_TYPES[number])) {
-                        warnings.push(`Schema "${s['key']}": unknown field type "${typeStr}" for field "${fieldName}"`);
-                    }
-                }
+            // Validate optional subcategory field
+            if (ep['subcategory'] !== undefined && typeof ep['subcategory'] !== 'string') {
+                errors.push(`Endpoint "${ep['name']}": subcategory must be a string if provided`);
             }
+
+            validateEndpointCategory(ep, persist, pluginSchemas, errors, warnings);
         }
+
+        // Plugin-defined schemas are only a valid fallback when persist is false.
+        validatePluginSchemas(pluginSchemas, persist, errors, warnings);
     }
 
     const valid = errors.length === 0;

@@ -4,8 +4,6 @@
  */
 
 import { loadPlugins, type LoadedPlugin } from './plugin_loader.js';
-import { buildPluginSchemas } from './schema_builder.js';
-import { registerSchema, unregisterSchema } from '../schemas/schema_registry.js';
 import { CredentialManager } from './credential_manager.js';
 import logger from '../utils/logger.js';
 import type { PluginManifest, PluginEndpoint } from './types.js';
@@ -20,7 +18,6 @@ export interface PluginReloadResult {
 interface RegisteredPlugin {
     manifest: PluginManifest;
     filePath: string;
-    schemaKeys: string[];
 }
 
 export class PluginRegistry {
@@ -156,15 +153,10 @@ export class PluginRegistry {
 
     private async registerPlugin(lp: LoadedPlugin, credManager: CredentialManager): Promise<void> {
         const m = lp.manifest;
-        const schemaKeys: string[] = [];
 
-        // Register schemas
-        const schemas = buildPluginSchemas(m.schemas);
-        for (const [key, entry] of schemas) {
-            if (registerSchema(key, entry.schema, entry.description)) {
-                schemaKeys.push(key);
-            }
-        }
+        // Plugins no longer declare their own schemas — each endpoint references a
+        // built-in category from the schema registry (or "inferenced" for AI
+        // classification), so there is nothing to register here.
 
         // Pre-fetch OAuth2 tokens
         if (m.auth.type === 'oauth2') {
@@ -175,17 +167,12 @@ export class PluginRegistry {
             }
         }
 
-        this.plugins.set(m.name, { manifest: m, filePath: lp.filePath, schemaKeys });
+        this.plugins.set(m.name, { manifest: m, filePath: lp.filePath });
     }
 
     private unregisterPlugin(name: string): void {
         const reg = this.plugins.get(name);
         if (!reg) return;
-
-        // Unregister schemas
-        for (const key of reg.schemaKeys) {
-            unregisterSchema(key);
-        }
 
         // Invalidate credentials
         CredentialManager.getInstance().invalidateToken(name);

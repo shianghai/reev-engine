@@ -165,9 +165,9 @@ export default class GenericApiWrapper extends ApiWrapper {
 
     handleError(error: unknown): void {
         if (this.isUnauthorizedError(error)) {
-            this.pluginLog.error({ error }, 'Authentication failure (401)');
+            this.pluginLog.error({ err: error }, 'Authentication failure (401)');
         } else {
-            this.pluginLog.error({ error }, 'API error');
+            this.pluginLog.error({ err: error }, 'API error');
         }
     }
 
@@ -222,7 +222,6 @@ export default class GenericApiWrapper extends ApiWrapper {
 
     private async parseStandardResponse(response: unknown): Promise<ParsedApiResponse | null> {
         try {
-            console.log("About to transform response for endpoint:", this.endpointConfig.name, "with response:", response);
             const pag = this.endpointConfig.pagination;
             const resultsRaw = resolvePath(response, pag.responsePaths.results);
             const results = Array.isArray(resultsRaw) ? resultsRaw : [];
@@ -321,6 +320,7 @@ export default class GenericApiWrapper extends ApiWrapper {
                 pageText: crawled.text,
                 pageMeta: crawled.meta,
                 searchResult: item,
+                category: this.endpointConfig.category,
             });
 
             const enriched: EnrichedSearchResult = {

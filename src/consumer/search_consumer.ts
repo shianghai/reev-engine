@@ -18,12 +18,18 @@ import logger from '../commons/utils/logger.js';
  * Responsibilities:
  *   1. Consume `SearchTaskMessage`s from the queue.
  *   2. Dispatch each task to the engine using the API-provided searchId.
- *   3. Forward engine events to the Redis-backed `SearchEventBus` so the
+ *   3. Forward engine events to the RabbitMQ-backed `SearchEventBus` so the
  *      API process can react (fast-path waits, SSE streaming).
  *   4. Wait for `search:complete` before ACKing the message so RabbitMQ
  *      delivery counts reflect actual completion.
  */
 export class SearchConsumer {
+    /** Count of successful parsed results seen per in-flight searchId. */
+    private readonly successCounts = new Map<string, number>();
+    /** Per-search "resolve handler promise + clean up listeners" callback.
+     *  Presence of an entry means the search is still un-ACKed. */
+    private readonly ackHandlers = new Map<string, () => void>();
+
     constructor(
         private readonly engine: ReevEngine,
         private readonly rabbit: RabbitMQService,
@@ -38,6 +44,8 @@ export class SearchConsumer {
                 searchId: evt.searchId,
                 payload: { apiName: evt.apiName, endPointName: evt.endPointName, count: evt.count },
             });
+            // A persisted page = one successfully parsed result.
+            this.recordSuccess(evt.searchId);
         });
 
         this.engine.on('search:data', (evt: SearchDataEvent) => {
@@ -47,10 +55,13 @@ export class SearchConsumer {
                 searchId: evt.searchId,
                 payload: { apiName: evt.apiName, endPointName: evt.endPointName, items: evt.items },
             });
+            // Streamed page (persist:false). NOTE: a stream:true && persist:true
+            // plugin emits both `saved` and `data` per page, so it counts twice
+            // here — acceptable for this best-effort limit.
+            this.recordSuccess(evt.searchId);
         });
 
         this.engine.on('search:result', (evt: SearchResultEvent) => {
-            console.log('search:result event', evt);
             void this.bus.publish({
                 type: 'result',
                 searchId: evt.searchId,
@@ -90,21 +101,61 @@ export class SearchConsumer {
         logger.info({ queue: config.RABBITMQ_SEARCH_QUEUE }, 'SearchConsumer: listening for tasks');
     }
 
+    /**
+     * Drains all in-flight searches ahead of shutdown: settling each pending
+     * search resolves its handler promise, which ACKs the underlying RabbitMQ
+     * message so it is not redelivered — and re-run — on the next startup.
+     *
+     * Call after {@link RabbitMQService.cancelConsumers} (so no new tasks arrive)
+     * and before {@link RabbitMQService.shutdown} (so the ACK frames flush before
+     * the channel closes).
+     */
+    async stop(): Promise<void> {
+        const pending = [...this.ackHandlers.values()];
+        if (pending.length === 0) return;
+
+        logger.info({ count: pending.length }, 'SearchConsumer: acking in-flight searches before shutdown');
+        for (const settle of pending) settle();
+
+        // Yield once so the RabbitMQService message handler runs its
+        // `channel.ack()` for each just-resolved search before the caller
+        // closes the connection.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+
     private handleSearchTask(msg: SearchTaskMessage): Promise<void> {
-        const { searchId, query, stream } = msg;
-        logger.info({ searchId, query, stream }, 'SearchConsumer: dispatching task');
+        const { searchId, query, stream, persist, paginate, pageSize, fresh, sources } = msg;
+        logger.info({ searchId, query, stream, persist, paginate, pageSize, fresh, sources }, 'SearchConsumer: dispatching task');
 
         return new Promise<void>((resolve) => {
+            // Shared teardown: stop listening for completion, forget the search,
+            // then resolve (which ACKs the RabbitMQ message). Idempotent.
+            const settle = (): void => {
+                if (!this.ackHandlers.has(searchId)) return;
+                this.engine.removeListener('search:complete', onComplete);
+                this.ackHandlers.delete(searchId);
+                this.successCounts.delete(searchId);
+                resolve();
+            };
+
             const onComplete = (evt: SearchCompleteEvent): void => {
                 if (evt.searchId !== searchId) return;
-                this.engine.removeListener('search:complete', onComplete);
-                resolve();
+                settle();
             };
             this.engine.on('search:complete', onComplete);
 
+            // Allow `recordSuccess` to ACK early once the success limit is hit.
+            this.ackHandlers.set(searchId, settle);
+
+            const searchOpts: Parameters<typeof this.engine.search>[2] = { persist };
+            if (sources && sources.length > 0) searchOpts.sources = sources;
+            if (paginate) {
+                searchOpts.pagination = { pageSize: pageSize ?? 0, fresh: fresh === true };
+            }
+
             const dispatched = stream
                 ? this.engine.searchStream(query, searchId)
-                : this.engine.search(query, searchId);
+                : this.engine.search(query, searchId, searchOpts);
 
             dispatched 
                 .then(({ totalTasks }) => {
@@ -113,18 +164,16 @@ export class SearchConsumer {
                     // and publish a synthetic complete event so subscribers
                     // can shut down promptly.
                     if (totalTasks === 0) {
-                        this.engine.removeListener('search:complete', onComplete);
                         void this.bus.publish({
                             type: 'complete',
                             searchId,
                             payload: { query, totalTasks: 0, errorCount: 0 },
                         });
-                        resolve();
+                        settle();
                     }
                 })
                 .catch((err: unknown) => {
                     logger.error({ err, searchId }, 'SearchConsumer: engine dispatch failed');
-                    this.engine.removeListener('search:complete', onComplete);
                     void this.bus.publish({
                         type: 'error',
                         searchId,
@@ -135,8 +184,36 @@ export class SearchConsumer {
                         searchId,
                         payload: { query, totalTasks: 0, errorCount: 1 },
                     });
-                    resolve();
+                    settle();
                 });
         });
+    }
+
+    /**
+     * Records one successfully parsed result for `searchId`. Once the count
+     * reaches `SEARCH_SUCCESS_ACK_LIMIT`, the current search message is ACKed
+     * (dropped from the queue) and its remaining workers are stopped, so the
+     * message is never re-consumed on a later restart.
+     */
+    private recordSuccess(searchId: string): void {
+        const limit = config.SEARCH_SUCCESS_ACK_LIMIT;
+        if (limit <= 0) return; // feature disabled
+
+        const ack = this.ackHandlers.get(searchId);
+        if (!ack) return; // already ACKed/completed — ignore late events
+
+        const next = (this.successCounts.get(searchId) ?? 0) + 1;
+        this.successCounts.set(searchId, next);
+        if (next < limit) return;
+
+        logger.info({ searchId, limit }, 'SearchConsumer: success limit reached — acking & stopping');
+        this.engine.stopSearch(searchId);
+        // Tell API fast-path / SSE subscribers this search is done.
+        void this.bus.publish({
+            type: 'complete',
+            searchId,
+            payload: { query: '', totalTasks: next, errorCount: 0 },
+        });
+        ack(); // resolves the handler promise → RabbitMQ ACK + map cleanup
     }
 }
