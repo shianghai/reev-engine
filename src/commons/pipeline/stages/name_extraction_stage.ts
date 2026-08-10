@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { PipelineStage, PipelineContext } from '../types.js';
 import { PIPELINE_FIELDS } from '../types.js';
-import { resolvePath, cleanString, itemTextContent } from '../util.js';
+import { resolvePath, cleanString, itemTextContent, budgetExhausted } from '../util.js';
 import { extract } from '../../services/ai/index.js';
 import logger from '../../utils/logger.js';
 
@@ -60,8 +60,17 @@ export const nameExtractionStage: PipelineStage = {
         if (!ctx.aiEnabled || needsAi.length === 0) return items;
 
         // AI fallback — cheap, cached via extract(); one item at a time so a
-        // single failure doesn't lose the batch.
-        for (const item of needsAi) {
+        // single failure doesn't lose the batch. Items left unnamed keep every
+        // other field they arrived with, so stopping at the deadline costs a
+        // display name, not a result.
+        for (const [i, item] of needsAi.entries()) {
+            if (budgetExhausted(ctx)) {
+                logger.warn(
+                    { searchId: ctx.searchId, remaining: needsAi.length - i },
+                    'extract-name: budget spent — remaining items keep their raw fields without a name',
+                );
+                break;
+            }
             const content = itemTextContent(item);
             if (!content) continue;
             try {

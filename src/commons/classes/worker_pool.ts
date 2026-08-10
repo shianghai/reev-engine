@@ -5,7 +5,9 @@ import { fileURLToPath, URL } from 'node:url';
 import path from 'node:path';
 import logger from '../utils/logger.js';
 import { config } from '../config.js';
-import { MAX_WORKER_RESPAWNS, WORKER_TASK_TIMEOUT_MS } from '../constants.js';
+import { MAX_WORKER_RESPAWNS } from '../constants.js';
+
+const WORKER_TASK_TIMEOUT_MS = config.WORKER_TASK_TIMEOUT_MS;
 
 const kTaskInfo = Symbol('kTaskInfo');
 const kStreamInfo = Symbol('kStreamInfo');

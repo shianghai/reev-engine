@@ -11,6 +11,15 @@ baseUrl: https://golly.live
 trustScore:
   source: 8
   tier: paid_structured
+  # ── Quality-model profile (all optional; omitted fields default from `tier`) ──
+  # A first-party commerce API: structured, contractual, and its own
+  # organisation, so its vote outweighs a general web result on conflicts.
+  reliability: 93
+  authority: 85
+  independent: true
+  # Listings, stock and pricing move through the day — treat data older than
+  # a few hours as materially staler.
+  refreshIntervalHours: 6
 idProps:
   - title
   - external_id

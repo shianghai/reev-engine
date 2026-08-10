@@ -8,6 +8,7 @@ import { PluginEndpoint } from '../plugins/index.js';
 
 export type TrustTier =
     | 'paid_official'
+    | 'paid_structured'
     | 'paid_community'
     | 'ai_enriched'
     | 'free_structured'
@@ -16,6 +17,13 @@ export type TrustTier =
     | 'unverified'
     | 'unknown';
 
+/**
+ * Per-source quality declaration from a plugin manifest.
+ *
+ * Only `source` and `tier` are required; everything else is derived from the
+ * tier (see `quality/tier_defaults.ts`), so existing manifests keep working
+ * unchanged. The optional fields feed the multi-attribute quality model.
+ */
 export interface TrustScoreConfig {
     /** Base trust score for data from this API (0–10) */
     source: number;
@@ -23,6 +31,14 @@ export interface TrustScoreConfig {
     aiEnriched?: number;
     /** Human-readable tier label */
     tier: TrustTier;
+    /** Historical correctness / uptime of this source (0–100). Defaults from `tier`. */
+    reliability?: number;
+    /** Weight of this source's vote when sources disagree (0–100). Defaults from `tier`. */
+    authority?: number;
+    /** Whether this is an independent organisation (guards correlated errors). Defaults from `tier`. */
+    independent?: boolean;
+    /** How often this source's data is expected to change; drives the Timeliness decay. */
+    refreshIntervalHours?: number;
 }
 
 // ─── Schema Mapper ───────────────────────────────────────────────────────────
@@ -79,6 +95,8 @@ export interface WorkerTask {
     paginate?: boolean;
     /** This endpoint's portion of the requested page size. Paginated mode only. */
     pageSize?: number;
+    /** 1-based client page number. The worker serves this endpoint's slice for that page. */
+    page?: number;
     /** True on the first request of a session — the worker resets its cursor to page 1. */
     fresh?: boolean;
 }

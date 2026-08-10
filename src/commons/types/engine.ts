@@ -84,8 +84,18 @@ export interface ReevItem {
     sourceUrl: string;
     sourceEndpoint: string;
     searchPhrase: string;
+    /** Legacy 0–10 column, DERIVED from `quality.overall`. Prefer `quality`. */
     trustScore: number;
+    /** Provenance tier of the source, preserved verbatim. */
     trustTier: TrustTier | string;
+    /** Multi-attribute quality breakdown (0–100 each). Absent on pre-migration documents. */
+    quality?: import('../quality/types.js').QualityScores;
+    /** Human review state, set when an operator saves a previewed result. */
+    review?: import('../quality/types.js').ReviewInfo;
+    /** Whether AI extraction produced this record's fields. */
+    enriched?: boolean;
+    /** When the data was retrieved from the source — drives the Timeliness attribute. */
+    fetchedAt?: Date | string;
     itemInfo: Record<string, unknown>;
 
     // ── Entity / knowledge-graph fields ──

@@ -11,6 +11,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import { config } from '../../commons/config.js';
+import { rescoreReviewed } from '../../commons/quality/review.js';
+import { overallOf } from '../../commons/quality/compute_quality.js';
+import type { QualityScores, ReviewInfo, ReviewerRole } from '../../commons/quality/types.js';
 import * as plugins from './plugins.js';
 
 export interface Item {
@@ -21,8 +24,14 @@ export interface Item {
     sourceUrl?: string;
     sourceEndpoint?: string;
     searchPhrase: string;
+    /** Legacy 0–10 column, derived from `quality.overall`. */
     trustScore: number;
     trustTier: string;
+    /** Multi-attribute quality breakdown (0–100 each). */
+    quality?: QualityScores;
+    /** Human review state — set by this module when an operator saves a result. */
+    review?: ReviewInfo;
+    fetchedAt?: Date | string;
     __v?: number;
     itemInfo: Record<string, unknown>;
 }
@@ -99,6 +108,10 @@ interface ListArgs {
     search?: string;
     category?: string;
     trustTier?: string;
+    /** Filter by human review state (`unreviewed` | `approved` | `rejected` | `edited`). */
+    reviewState?: string;
+    /** Only items scoring at or above this overall quality (0–100). */
+    minQuality?: number;
     page?: number;
     pageSize?: number;
 }
@@ -112,7 +125,7 @@ export interface ListItemsResult {
     backing: Backing;
 }
 
-function filterSample(list: Item[], { search, category, trustTier }: ListArgs): Item[] {
+function filterSample(list: Item[], { search, category, trustTier, reviewState, minQuality }: ListArgs): Item[] {
     let out = list.slice();
     if (search) {
         const q = search.toLowerCase();
@@ -124,7 +137,14 @@ function filterSample(list: Item[], { search, category, trustTier }: ListArgs): 
     }
     if (category && category !== 'all') out = out.filter((i) => i.category === category);
     if (trustTier && trustTier !== 'all') out = out.filter((i) => i.trustTier === trustTier);
-    return out;
+    if (reviewState && reviewState !== 'all') {
+        // Items predating the review model have no block; treat them as unreviewed.
+        out = out.filter((i) => (i.review?.state ?? 'unreviewed') === reviewState);
+    }
+    if (typeof minQuality === 'number') out = out.filter((i) => overallOf(i) >= minQuality);
+
+    // Best-quality first, matching the Mongo-backed ordering.
+    return out.sort((a, b) => overallOf(b) - overallOf(a));
 }
 
 export async function listItems(args: ListArgs): Promise<ListItemsResult> {
@@ -138,8 +158,24 @@ export async function listItems(args: ListArgs): Promise<ListItemsResult> {
         if (args.search) filter['searchPhrase'] = { $regex: args.search, $options: 'i' };
         if (args.category && args.category !== 'all') filter['category'] = args.category;
         if (args.trustTier && args.trustTier !== 'all') filter['trustTier'] = args.trustTier;
+        if (args.reviewState && args.reviewState !== 'all') {
+            // Documents predating the review model have no block at all, so
+            // "unreviewed" must also match a missing field.
+            filter['review.state'] = args.reviewState === 'unreviewed'
+                ? { $in: ['unreviewed', null] }
+                : args.reviewState;
+        }
+        if (typeof args.minQuality === 'number') {
+            filter['quality.overall'] = { $gte: args.minQuality };
+        }
         const [docs, total] = await Promise.all([
-            mongoModel.find(filter).sort({ _id: -1 }).skip(skip).limit(pageSize).lean().exec() as unknown as Promise<Item[]>,
+            mongoModel
+                .find(filter)
+                .sort({ 'quality.overall': -1, _id: -1 })
+                .skip(skip)
+                .limit(pageSize)
+                .lean()
+                .exec() as unknown as Promise<Item[]>,
             mongoModel.countDocuments(filter).exec(),
         ]);
         const items = docs.map((d) => ({ ...d, _id: String(d._id) }));
@@ -239,15 +275,38 @@ async function buildItemId(item: Item): Promise<string> {
     return id;
 }
 
-/** Persist a newly-saved search result (used by Run Search → Save). */
-export async function insertItem(item: Item): Promise<Item> {
+/** Identity of the operator saving a previewed result, if the caller knows it. */
+export interface SaveReviewer {
+    by?: string | undefined;
+    role?: ReviewerRole | undefined;
+    confidence?: number | undefined;
+    notes?: string | undefined;
+}
+
+/**
+ * Persist a newly-saved search result (used by Run Search → Save).
+ *
+ * Saving a previewed result IS the human approval, so the item is marked
+ * reviewed and re-scored with the verification factor populated. Records that
+ * carry no `quality.factors` to reconstruct from (hand-built items, or ones
+ * saved before the quality model existed) keep whatever score they arrived
+ * with — better an old number than a fabricated one.
+ */
+export async function insertItem(item: Item, reviewer: SaveReviewer = {}): Promise<Item> {
     await init();
     const id = item.id && String(item.id).trim() ? String(item.id) : await buildItemId(item);
+
+    const rescored = rescoreReviewed(item.quality, reviewer, { profile: config.QUALITY_PROFILE });
+    const reviewed: Item = {
+        ...item,
+        review: rescored.review,
+        ...(rescored.quality ? { quality: rescored.quality, trustScore: rescored.trustScore! } : {}),
+    };
 
     if (backing === 'mongo' && mongoModel) {
         // Upsert on the deterministic id so re-saving the same result updates in
         // place instead of failing with an E11000 duplicate-key error.
-        const { _id: _dropId, id: _dropLegacy, ...rest } = item;
+        const { _id: _dropId, id: _dropLegacy, ...rest } = reviewed;
         void _dropId; void _dropLegacy;
         const doc = (await mongoModel
             .findOneAndUpdate({ id }, { $set: { ...rest, id } }, { upsert: true, new: true })
@@ -256,7 +315,7 @@ export async function insertItem(item: Item): Promise<Item> {
         return { ...doc, _id: String(doc._id) };
     }
 
-    const withId: Item = { ...item, id, _id: item._id || `local_${Date.now()}` };
+    const withId: Item = { ...reviewed, id, _id: item._id || `local_${Date.now()}` };
     sampleCache.unshift(withId);
     return withId;
 }

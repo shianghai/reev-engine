@@ -12,10 +12,12 @@ import { config } from '../config.js';
  *    restarting. Stores the frozen `pageSize` so every page of a session splits
  *    the same way across sources.
  *
- *  - **Cursor** (`search_cursor:{searchId}:{endpointId}`) — written by each worker
- *    after it fetches its portion for one source-endpoint. Records the next
- *    upstream page and the intra-page offset to resume from, so the following
- *    request continues exactly where this one stopped (even mid-page).
+ *  - **Cursor** (`search_cursor:{searchId}:{endpointId}:p{page}`) — the START
+ *    position (upstream page + intra-page offset) for one source-endpoint on one
+ *    client `page`. Written by the worker as it finishes a page (keyed to the
+ *    NEXT page), so the following request resumes exactly — and re-requesting the
+ *    same page returns the same slice (idempotent). A cache miss (e.g. jumping
+ *    ahead) is still served correctly by recomputing from page 1.
  *
  * Records inherit the phrase-cache TTL (`CACHE_TTL_SECONDS`; 0 = no expiry).
  */
@@ -58,8 +60,8 @@ export class SearchPaginationCache {
         return `${SESSION_PREFIX}${searchId}`;
     }
 
-    private cursorKey(searchId: string, endpointId: string): string {
-        return `${CURSOR_PREFIX}${searchId}:${endpointId}`;
+    private cursorKey(searchId: string, endpointId: string, page: number): string {
+        return `${CURSOR_PREFIX}${searchId}:${endpointId}:p${page}`;
     }
 
     async getSession(searchId: string): Promise<SearchSession | null> {
@@ -71,13 +73,15 @@ export class SearchPaginationCache {
         await this.setJson(this.sessionKey(searchId), session);
     }
 
-    async getCursor(searchId: string, endpointId: string): Promise<EndpointCursor | null> {
-        const raw = await this.redis.get(this.cursorKey(searchId, endpointId));
+    /** Reads the cached START cursor for one endpoint on a given client page (if any). */
+    async getCursor(searchId: string, endpointId: string, page: number): Promise<EndpointCursor | null> {
+        const raw = await this.redis.get(this.cursorKey(searchId, endpointId, page));
         return raw ? (JSON.parse(raw) as EndpointCursor) : null;
     }
 
-    async setCursor(searchId: string, endpointId: string, cursor: EndpointCursor): Promise<void> {
-        await this.setJson(this.cursorKey(searchId, endpointId), cursor);
+    /** Stores the START cursor for one endpoint on a given client page. */
+    async setCursor(searchId: string, endpointId: string, page: number, cursor: EndpointCursor): Promise<void> {
+        await this.setJson(this.cursorKey(searchId, endpointId, page), cursor);
     }
 
     private async setJson(key: string, value: unknown): Promise<void> {

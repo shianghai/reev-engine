@@ -52,6 +52,11 @@ export const config = Object.freeze({
     AI_RATE_LIMIT_BURST: optionalInt('AI_RATE_LIMIT_BURST', 10),
     AI_RATE_LIMIT_REFILL_RATE: optionalFloat('AI_RATE_LIMIT_REFILL_RATE', 3),
     AI_BASE_URL: optional('AI_BASE_URL', 'https://api.anthropic.com'),
+    /** How long (ms) to stop calling the AI provider after it rejects our
+     *  credentials (401/402/403). Such errors repeat for every caller, so
+     *  retrying them just burns the pipeline's time budget; the breaker re-arms
+     *  afterwards so a topped-up balance or rotated key recovers by itself. */
+    AI_BREAKER_COOLDOWN_MS: optionalInt('AI_BREAKER_COOLDOWN_MS', 60_000),
 
     // ── Server ───────────────────────────────────────────────────────────
     PORT: optionalInt('PORT', 3000),
@@ -60,11 +65,36 @@ export const config = Object.freeze({
 
     // ── Engine ───────────────────────────────────────────────────────────
     ENGINE_TIMEOUT_MS: optionalInt('ENGINE_TIMEOUT_MS', 15_000),
-    /** Fixed delay (ms) the search endpoint waits before querying the DB.
-     *  Capped to the max value Node's setTimeout accepts (2^31 - 1 ms ≈ 24.8 days). */
-    SEARCH_WAIT_MS: optionalInt('SEARCH_WAIT_MS', 2_147_483_647),
+    /** Upper bound (ms) a search endpoint waits for results before responding
+     *  with whatever has arrived. A safety net only — endpoints short-circuit as
+     *  soon as every source reports (or `complete` arrives). Kept sane so a
+     *  dropped/late completion signal can never hang a request indefinitely. */
+    /** Safety-net cap (ms) a search endpoint waits for results. Endpoints
+     *  short-circuit as soon as every source reports, so this only bites when a
+     *  source is genuinely slow. Kept ABOVE WORKER_TASK_TIMEOUT_MS so the
+     *  controller never abandons work the worker is still on track to deliver
+     *  (e.g. cold ai_enriched crawl+AI, which can take ~30–40s). */
+    SEARCH_WAIT_MS: optionalInt('SEARCH_WAIT_MS', 50_000),
+    /** Max time (ms) a single worker task may run before the pool terminates it.
+     *  Set high enough for cold ai_enriched enrichment to finish (and warm its
+     *  caches) rather than being killed with its results discarded. */
+    WORKER_TASK_TIMEOUT_MS: optionalInt('WORKER_TASK_TIMEOUT_MS', 45_000),
     /** Maximum concurrent searches the engine will accept (0 = unlimited). */
     MAX_CONCURRENT_SEARCHES: optionalInt('MAX_CONCURRENT_SEARCHES', 10),
+    /** Wall-clock cap (ms) on one run of the item pipeline, per page of results.
+     *  The pipeline only ENRICHES items that are already complete, so a degraded
+     *  dependency must never cost the caller the results themselves: at the cap,
+     *  remaining stages are skipped and the items are returned as they stand.
+     *  Kept well under ENGINE_TIMEOUT_MS so a request still gets raw results.
+     *  0 disables the cap. */
+    PIPELINE_BUDGET_MS: optionalInt('PIPELINE_BUDGET_MS', 8_000),
+
+    // ── Quality Model ────────────────────────────────────────────────────
+    /** Named attribute-weight profile for the quality score: `default`,
+     *  `accuracy_first` or `freshness_first` (see `quality/weights.ts`).
+     *  Picking a profile re-weights the six attributes for the domain — a
+     *  pricing feed cares far more about timeliness than a film catalogue. */
+    QUALITY_PROFILE: optional('QUALITY_PROFILE', 'default'),
 
     // ── Cache ────────────────────────────────────────────────────────────
     /** TTL in seconds for phrase cache entries in Redis (default: 24 hours). */

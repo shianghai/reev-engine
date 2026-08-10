@@ -30,6 +30,8 @@ export interface SearchTaskMessage {
     paginate?: boolean;
     /** Total items to return for this page, split across sources. Paginated mode only. */
     pageSize?: number;
+    /** 1-based page number the client requested. Each source serves its portion of this page. */
+    page?: number;
     /** True on the first (page 1) request of a session — resets each source cursor. */
     fresh?: boolean;
     /** Restrict the search to these plugin (source) names. Empty/omitted = all sources. */
@@ -54,6 +56,7 @@ export class SearchPublisher {
             searchId?: string;
             paginate?: boolean;
             pageSize?: number;
+            page?: number;
             fresh?: boolean;
             sources?: string[];
         } = {},
@@ -69,6 +72,7 @@ export class SearchPublisher {
         if (opts.paginate) {
             msg.paginate = true;
             if (typeof opts.pageSize === 'number') msg.pageSize = opts.pageSize;
+            if (typeof opts.page === 'number') msg.page = opts.page;
             if (opts.fresh) msg.fresh = true;
         }
         if (opts.sources && opts.sources.length > 0) msg.sources = opts.sources;

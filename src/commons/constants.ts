@@ -39,5 +39,5 @@ export const DEFAULT_BASE_DELAY_MS = 1_000;
 /** Maximum times a worker will be automatically respawned after a crash. */
 export const MAX_WORKER_RESPAWNS = 3;
 
-/** Maximum time (ms) a single worker task may run before being terminated. */
-export const WORKER_TASK_TIMEOUT_MS = 30_000;
+// NOTE: the worker task timeout is configurable and lives in `config.ts`
+// (`config.WORKER_TASK_TIMEOUT_MS`); worker_pool reads it from there.

@@ -2,6 +2,7 @@ import type ReevEngine from '../commons/engine/reev_engine.js';
 import type RabbitMQService from '../commons/services/rabbitmq_service.js';
 import type { SearchEventBus } from '../commons/services/search_event_bus.js';
 import type {
+    SearchStartedEvent,
     SearchSavedEvent,
     SearchDataEvent,
     SearchErrorEvent,
@@ -38,6 +39,16 @@ export class SearchConsumer {
 
     async start(): Promise<void> {
         // Forward engine events to the cross-process bus once at startup.
+        // `started` carries totalTasks so API-side waiters can resolve as soon as
+        // every source has reported, instead of depending solely on `complete`.
+        this.engine.on('search:started', (evt: SearchStartedEvent) => {
+            void this.bus.publish({
+                type: 'started',
+                searchId: evt.searchId,
+                payload: { totalTasks: evt.totalTasks },
+            });
+        });
+
         this.engine.on('search:saved', (evt: SearchSavedEvent) => {
             void this.bus.publish({
                 type: 'saved',
@@ -93,6 +104,15 @@ export class SearchConsumer {
             });
         });
 
+
+        // Start from a clean slate: drop any messages left on the queue from a
+        // previous run (queued-but-undelivered, or requeued after an unclean
+        // shutdown) so the consumer never re-processes stale searches on start.
+        const purged = await this.rabbit.purgeQueue(config.RABBITMQ_SEARCH_QUEUE);
+        if (purged > 0) {
+            logger.warn({ queue: config.RABBITMQ_SEARCH_QUEUE, purged }, 'SearchConsumer: cleared stale queued messages on startup');
+        }
+
         await this.rabbit.consumeJson<SearchTaskMessage>(
             config.RABBITMQ_SEARCH_QUEUE,
             (msg) => this.handleSearchTask(msg),
@@ -124,8 +144,8 @@ export class SearchConsumer {
     }
 
     private handleSearchTask(msg: SearchTaskMessage): Promise<void> {
-        const { searchId, query, stream, persist, paginate, pageSize, fresh, sources } = msg;
-        logger.info({ searchId, query, stream, persist, paginate, pageSize, fresh, sources }, 'SearchConsumer: dispatching task');
+        const { searchId, query, stream, persist, paginate, pageSize, page, fresh, sources } = msg;
+        logger.info({ searchId, query, stream, persist, paginate, pageSize, page, fresh, sources }, 'SearchConsumer: dispatching task');
 
         return new Promise<void>((resolve) => {
             // Shared teardown: stop listening for completion, forget the search,
@@ -150,7 +170,7 @@ export class SearchConsumer {
             const searchOpts: Parameters<typeof this.engine.search>[2] = { persist };
             if (sources && sources.length > 0) searchOpts.sources = sources;
             if (paginate) {
-                searchOpts.pagination = { pageSize: pageSize ?? 0, fresh: fresh === true };
+                searchOpts.pagination = { pageSize: pageSize ?? 0, page: page ?? 1, fresh: fresh === true };
             }
 
             const dispatched = stream

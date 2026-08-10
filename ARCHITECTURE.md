@@ -280,11 +280,12 @@ Google search results are URLs, not structured data. Each result goes through an
          ├── saveResponse(enrichedData, ...)
          │     └── buildReevItem() detects _extractedData:
          │           ├── Uses AI-classified category (not config)
-         │           ├── Computes blended trust score:
-         │           │     base = source × 0.4 + aiEnriched × 0.6
-         │           │     + relevance modifier (-1.5 to +1.5)
-         │           │     + quality modifier (±0.5)
-         │           │     → clamped [0, 10]
+         │           ├── Computes the six quality attributes (0–100 each):
+         │           │     accuracy, completeness, timeliness,
+         │           │     consistency, validity, reliability
+         │           │     → overall = weighted blend
+         │           │     → trustScore = overall / 10 (legacy column)
+         │           ├── Preserves the source's provenance tier; sets enriched
          │           └── Stores _aiContext alongside schema data
          │
          └── emit('saved', nextPage, totalPages)  →  loop continues
@@ -297,7 +298,7 @@ Google search results are URLs, not structured data. Each result goes through an
 | Response format     | Structured JSON (movies, TV, people)          | Search result links (title, snippet, URL)           |
 | Data extraction     | `getSchemaData()` — field mapping via config  | PageCrawler + AIService — crawl page, LLM extract   |
 | Category            | Fixed from `api_categories.ts` config         | Dynamically classified by AI (43 possible types)    |
-| Trust score         | Source trust only                             | Blended: 40% source + 60% AI with modifiers         |
+| Quality score       | Same six-attribute model                      | Same six-attribute model; `aiEnriched` raises the source baseline |
 | External calls/item | 1 (API search)                                | 1 (API search) + 1 (page crawl) + 2 (LLM calls)    |
 | Rate limiting       | None needed (API pagination only)             | TokenBucket on AI calls (burst=10, refill=3/sec)    |
 | Concurrency         | Sequential pages                              | 5 pages crawled concurrently per batch              |
@@ -379,10 +380,59 @@ reevitems collection
 │  sourceUrl: string    (API base URL)                     │
 │  sourceEndpoint: string (e.g. 'searchMovie')             │
 │  searchPhrase: string (original query)                   │
-│  trustScore: number   (0–10, blended for AI-enriched)    │
-│  trustTier: string    (e.g. 'paid_official', 'ai_enriched') │
+│  trustScore: number   (0–10, DERIVED from quality.overall)│
+│  trustTier: string    (source provenance, e.g. 'paid_official') │
+│  enriched: boolean    (AI extraction produced the fields)│
+│  quality: {                                              │
+│    accuracy, completeness, timeliness,                   │
+│    consistency, validity, reliability,   (0–100 each)    │
+│    overall,            (weighted blend, 0–100)           │
+│    factors: Mixed,     (raw inputs, for explainability)  │
+│    version, computedAt                                   │
+│  }                                                       │
+│  review: {                                               │
+│    state: unreviewed | approved | rejected | edited,      │
+│    reviewedBy, reviewerRole, reviewerConfidence,          │
+│    reviewedAt, notes                                     │
+│  }                                                       │
+│  fetchedAt: Date      (drives the Timeliness attribute)  │
 │  itemInfo: Mixed      (category-specific schema fields)  │
 └──────────────────────────────────────────────────────────┘
 ```
+
+### Quality model
+
+Results are ranked by `quality.overall`, not insertion order. Six attributes
+are computed independently so a score can be explained ("complete and valid,
+but three weeks stale and single-sourced") rather than being one opaque number:
+
+```
+Overall = 0.30 Accuracy + 0.20 Completeness + 0.15 Timeliness
+        + 0.15 Consistency + 0.10 Validity  + 0.10 Reliability
+
+Accuracy = 0.30 SourceTrust + 0.25 Consensus + 0.20 HumanVerification
+         + 0.15 ExtractionConfidence + 0.10 HistoricalAccuracy
+```
+
+Factors with no evidence — an unreviewed record, a single source, a
+deterministic source that ran no AI extraction — are **dropped and the
+remaining weights renormalised**, never scored as zero. Otherwise every
+auto-ingested record would be capped near the bottom of the range and the score
+would stop discriminating.
+
+Weights live in `commons/quality/weights.ts` and are selected by the
+`QUALITY_PROFILE` env var (`default`, `accuracy_first`, `freshness_first`).
+
+**Consensus** is resolved in a second pass. A worker only ever sees one
+endpoint's results, so it writes `consensus: null`; once every source in a
+search has reported, the engine groups records by normalised name, measures
+authority-weighted agreement, and re-scores the corroborated ones from their own
+stored `quality.factors` — one bulk write, no re-fetching. See
+`commons/quality/consensus.ts` and `apply_consensus.ts`.
+
+**Human review** enters through the admin portal's preview flow: an operator
+runs a search with `save: false`, inspects the live results, and saves the ones
+they accept — the save *is* the approval. Saving re-scores the record with the
+verification factor populated, so approval visibly raises its accuracy.
 
 43 category sub-schemas define the shape of `itemInfo` (Movie, TVShow, Person, Place, etc.). The `SchemaRegistry` maps each `CategoryKey` to its Mongoose schema and description.

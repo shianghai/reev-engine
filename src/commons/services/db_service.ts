@@ -3,6 +3,40 @@ import ReevItemSchema from '../schemas/reev_item_schema.js';
 import ConnectionManager from './connection_manager.js';
 import logger from '../utils/logger.js';
 import type { ReevItem, PaginatedResponse, ScrollResponse } from '../types/engine.js';
+import { overallOf } from '../quality/compute_quality.js';
+
+// ─── Scroll cursor ───────────────────────────────────────────────────────────
+
+interface ScrollCursor {
+    overall: number;
+    id: mongoose.Types.ObjectId;
+}
+
+/** Encodes a keyset position as `"<overall>_<objectId>"`. */
+export function buildScrollCursor(overall: number, id: string): string {
+    return `${overall}_${id}`;
+}
+
+/**
+ * Decodes a scroll cursor, tolerating the legacy `_id`-only form so a client
+ * mid-scroll across a deploy is not broken. Returns `null` for anything
+ * unparseable — the scroll simply restarts rather than erroring.
+ */
+export function parseScrollCursor(cursor?: string): ScrollCursor | null {
+    if (!cursor) return null;
+
+    const sep = cursor.lastIndexOf('_');
+    const rawOverall = sep === -1 ? null : cursor.slice(0, sep);
+    const rawId = sep === -1 ? cursor : cursor.slice(sep + 1);
+
+    if (!mongoose.Types.ObjectId.isValid(rawId)) return null;
+    const id = new mongoose.Types.ObjectId(rawId);
+
+    const overall = rawOverall === null ? Number.NaN : Number(rawOverall);
+    // Legacy `_id`-only cursor: start from the top of the score range so no
+    // document is skipped, and let the `_id` tiebreak carry the position.
+    return { overall: Number.isFinite(overall) ? overall : Number.MAX_SAFE_INTEGER, id };
+}
 
 /**
  * Provides query methods against the reevitems MongoDB collection.
@@ -38,7 +72,10 @@ export default class DBService {
         sourceNames,
         page = 1,
         pageSize = 20,
-        sortBy = '_id',
+        // Best-quality first. This is the point of the quality model: the old
+        // default (`_id` desc) returned results in insertion order, so the score
+        // was computed, indexed, and then ignored.
+        sortBy = 'quality.overall',
         sortOrder = 'desc',
     }: {
         searchPhrase?: string;
@@ -60,7 +97,12 @@ export default class DBService {
         if (sourceNames && sourceNames.length > 0) filter['sourceName'] = { $in: sourceNames };
 
         const skip = (page - 1) * pageSize;
-        const sort: Record<string, 1 | -1> = { [sortBy]: sortOrder === 'asc' ? 1 : -1 };
+        // `_id` breaks ties so equal-scoring documents keep a stable order
+        // across pages — without it, paging can repeat or drop rows.
+        const direction: 1 | -1 = sortOrder === 'asc' ? 1 : -1;
+        const sort: Record<string, 1 | -1> = sortBy === '_id'
+            ? { _id: direction }
+            : { [sortBy]: direction, _id: -1 };
 
         const [items, total] = await Promise.all([
             this.model!.find(filter).sort(sort).skip(skip).limit(pageSize).lean().exec(),
@@ -85,8 +127,16 @@ export default class DBService {
     }
 
     /**
-     * Cursor-based scrolling through results.
-     * Uses MongoDB _id for keyset pagination (no skip overhead).
+     * Cursor-based scrolling through results, best quality first.
+     *
+     * Keyset pagination (no skip overhead) over the compound
+     * `{ quality.overall: -1, _id: -1 }` index. The cursor is composite —
+     * `"<overall>_<objectId>"` — because ordering by score alone is not unique:
+     * with an `_id`-only cursor, documents sharing a score would be repeated or
+     * skipped at page boundaries. The `_id` component breaks those ties.
+     *
+     * Cursors are opaque to clients, so this is a same-shape change; a stale
+     * `_id`-only cursor from an older client is still accepted.
      */
     async scrollItems({
         searchPhrase,
@@ -103,14 +153,22 @@ export default class DBService {
             searchPhrase: { $regex: searchPhrase, $options: 'i' },
         };
 
-        if (cursor) {
-            filter['_id'] = { $lt: new mongoose.Types.ObjectId(cursor) };
+        const parsed = parseScrollCursor(cursor);
+        if (parsed) {
+            filter['$or'] = [
+                { 'quality.overall': { $lt: parsed.overall } },
+                { 'quality.overall': parsed.overall, _id: { $lt: parsed.id } },
+                // Documents predating the quality model have no `overall` at
+                // all; Mongo sorts missing values below every number, so they
+                // belong after any scored document.
+                { 'quality.overall': { $exists: false }, _id: { $lt: parsed.id } },
+            ];
         }
 
         // Fetch one extra to determine hasMore
         const items = await this.model!
             .find(filter)
-            .sort({ _id: -1 })
+            .sort({ 'quality.overall': -1, _id: -1 })
             .limit(pageSize + 1)
             .lean()
             .exec() as (ReevItem & { _id: mongoose.Types.ObjectId })[];
@@ -118,8 +176,9 @@ export default class DBService {
         const hasMore = items.length > pageSize;
         if (hasMore) items.pop();
 
-        const nextCursor = hasMore && items.length > 0
-            ? items[items.length - 1]!._id.toString()
+        const last = items[items.length - 1];
+        const nextCursor = hasMore && last
+            ? buildScrollCursor(overallOf(last), last._id.toString())
             : null;
 
         return { items: items as ReevItem[], nextCursor, hasMore };

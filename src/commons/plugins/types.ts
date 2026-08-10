@@ -41,10 +41,23 @@ export interface PluginAuth {
 
 // ─── Trust Score ─────────────────────────────────────────────────────────────
 
+/**
+ * Manifest-declared source quality. `source`/`tier` are required; the rest is
+ * derived from the tier (see `quality/tier_defaults.ts`) when omitted, so no
+ * existing manifest has to change.
+ */
 export interface PluginTrustScore {
     source: number;
     tier: TrustTier | string;
     aiEnriched?: number;
+    /** Historical correctness / uptime of this source (0–100). */
+    reliability?: number;
+    /** Weight of this source's vote when sources disagree (0–100). */
+    authority?: number;
+    /** Whether this counts as an independent organisation for consensus purposes. */
+    independent?: boolean;
+    /** Expected refresh window in hours; drives the Timeliness decay. */
+    refreshIntervalHours?: number;
 }
 
 // ─── Lookups ─────────────────────────────────────────────────────────────────

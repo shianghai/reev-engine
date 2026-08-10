@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { PipelineStage } from '../types.js';
 import { PIPELINE_FIELDS } from '../types.js';
-import { cleanString } from '../util.js';
+import { cleanString, budgetExhausted } from '../util.js';
 import { extract } from '../../services/ai/index.js';
 import logger from '../../utils/logger.js';
 
@@ -47,7 +47,10 @@ function entityName(item: Record<string, unknown>): string | undefined {
  * Extract-type stage: sets `_subcategory`, `_confidence`, `_status`.
  *
  * - **non-ai (standard) sources:** subcategory comes from the per-endpoint
- *   config (`ctx.subcategory`); confidence is 1 and status "ok". No LLM call.
+ *   config (`ctx.subcategory`); status is "ok" and confidence is left UNSET.
+ *   No LLM call, so there is no extraction confidence to report — the quality
+ *   scorer renormalises around the missing factor rather than treating a
+ *   deterministic record as maximally AI-confident.
  *   (Name/category AI fallback for these lives in the name stage.)
  * - **ai_enriched sources:** one cheap, cached AI classification per item from
  *   the entity name → `{ subcategory, confidence }`. Confidence below the review
@@ -60,14 +63,23 @@ export const typeExtractionStage: PipelineStage = {
         if (ctx.behaviorType !== 'ai_enriched') {
             for (const item of items) {
                 if (ctx.subcategory) item[PIPELINE_FIELDS.subcategory] = ctx.subcategory;
-                item[PIPELINE_FIELDS.confidence] = 1;
                 item[PIPELINE_FIELDS.status] = 'ok';
             }
             return items;
         }
 
-        // ai_enriched: classify each item from its name.
-        for (const item of items) {
+        // ai_enriched: classify each item from its name. An unclassified item is
+        // marked `unknown` and keeps all of its data — never dropped.
+        for (const [i, item] of items.entries()) {
+            if (budgetExhausted(ctx)) {
+                logger.warn(
+                    { searchId: ctx.searchId, remaining: items.length - i },
+                    'extract-type: budget spent — remaining items are left unclassified',
+                );
+                for (const rest of items.slice(i)) rest[PIPELINE_FIELDS.status] = 'unknown';
+                break;
+            }
+
             const name = entityName(item);
             if (!name) {
                 item[PIPELINE_FIELDS.status] = 'unknown';

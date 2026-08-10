@@ -44,6 +44,15 @@ export default class ConnectionManager {
         ]);
     }
 
+    /**
+     * Connects only Redis (no MongoDB). Idempotent. Used by non-persisting
+     * workers that need Redis for pagination cursors and AI-result caches but
+     * must not depend on the database being reachable.
+     */
+    async ensureRedis(): Promise<void> {
+        await this.initRedis();
+    }
+
     private async initMongo(): Promise<void> {
         if (this.mongoReady || mongoose.connection.readyState >= 1) {
             this.mongoReady = true;

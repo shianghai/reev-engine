@@ -43,6 +43,14 @@ export interface PipelineContext {
     nameMapping?: string | string[];
     /** Whether AI extraction is available (an API key is configured). */
     aiEnabled: boolean;
+    /**
+     * Epoch-ms wall-clock deadline for the current run, set by the runner.
+     * Stages that loop over items making network calls should check it (see
+     * {@link budgetExhausted}) and stop early rather than overrun it — the
+     * runner will abandon them at the deadline anyway, and stopping cleanly
+     * leaves the items it already processed enriched.
+     */
+    deadline?: number;
 }
 
 /** A single pluggable step in the pipeline. */

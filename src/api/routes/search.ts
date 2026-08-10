@@ -3,8 +3,16 @@ import { searchHandler } from '../controllers/search_controller.js';
 import { scrollHandler } from '../controllers/scroll_controller.js';
 import { streamHandler } from '../controllers/stream_controller.js';
 import { directSearchHandler } from '../controllers/direct_search_controller.js';
+import { listCategoriesHandler } from '../controllers/categories_controller.js';
 
 const router = Router();
+
+/**
+ * GET /api/categories?inferenced=<true|false>
+ * Every category this service covers, grouped by domain, with the
+ * subcategories recognised under each one.
+ */
+router.get('/categories', listCategoriesHandler);
 
 /**
  * GET /api/search?q=<query>&page=<page>&pageSize=<pageSize>

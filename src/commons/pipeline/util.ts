@@ -1,3 +1,5 @@
+import type { PipelineContext } from './types.js';
+
 /**
  * Resolves a value from an object using a string key or a nested path array
  * (e.g. `['pagemap', 'cse_image', 'src']`), mirroring the traversal used by
@@ -15,6 +17,15 @@ export function resolvePath(obj: unknown, path: string | string[]): unknown {
         if (typeof acc === 'object') return (acc as Record<string, unknown>)[key];
         return undefined;
     }, obj);
+}
+
+/**
+ * True once the current pipeline run has spent its wall-clock budget. Stages
+ * that make one network call per item check this between items so they stop at
+ * the deadline instead of being abandoned mid-loop by the runner.
+ */
+export function budgetExhausted(ctx: PipelineContext): boolean {
+    return typeof ctx.deadline === 'number' && Date.now() >= ctx.deadline;
 }
 
 /** Returns a trimmed non-empty string, else undefined. */

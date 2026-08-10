@@ -50,6 +50,40 @@ export async function getCachedExtraction<T extends z.ZodTypeAny>(
 }
 
 /**
+ * Generic JSON cache read: returns the value stored under `namespace` for the
+ * given key material, or `undefined` on miss/error/Redis-unavailable.
+ */
+export async function getCachedJson<T = unknown>(namespace: string, keyMaterial: string): Promise<T | undefined> {
+    try {
+        const cm = ConnectionManager.getInstance();
+        if (!cm.isRedisReady) return undefined;
+        const redis = cm.getRedisClient();
+        const key = namespace + createHash('sha256').update(keyMaterial).digest('hex').slice(0, 16);
+        const raw = await redis.get(key);
+        return raw ? (JSON.parse(raw) as T) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** Generic JSON cache write under `namespace` with the configured TTL. Non-critical. */
+export async function setCachedJson(namespace: string, keyMaterial: string, data: unknown): Promise<void> {
+    try {
+        const cm = ConnectionManager.getInstance();
+        if (!cm.isRedisReady) return;
+        const redis = cm.getRedisClient();
+        const key = namespace + createHash('sha256').update(keyMaterial).digest('hex').slice(0, 16);
+        if (config.CACHE_TTL_SECONDS > 0) {
+            await redis.set(key, JSON.stringify(data), { EX: config.CACHE_TTL_SECONDS });
+        } else {
+            await redis.set(key, JSON.stringify(data));
+        }
+    } catch {
+        // Non-critical — the caller still succeeds without caching.
+    }
+}
+
+/**
  * Store an extraction result in Redis with the configured TTL.
  * Failures are silently ignored (non-critical).
  */

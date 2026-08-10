@@ -1,7 +1,7 @@
 name: tmdb
 displayName: TMDB Movie Database
 version: 1.0.0
-enabled: false
+enabled: true
 auth:
   type: query_param
   paramName: api_key
@@ -12,6 +12,10 @@ baseUrl: https://api.themoviedb.org/3
 trustScore:
   source: 9
   tier: paid_community
+  reliability: 90
+  authority: 75
+  independent: true
+  refreshIntervalHours: 168
 idProps:
   - title
   - id

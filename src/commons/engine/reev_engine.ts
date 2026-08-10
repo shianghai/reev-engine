@@ -6,6 +6,9 @@ import { EventEmitter } from 'node:events';
 import logger from '../utils/logger.js';
 import { config } from '../config.js';
 import type { WorkerTask } from '../types/config.js';
+import { ConsensusCollector, type ConsensusEntry } from '../quality/consensus.js';
+import { applyConsensusToDocs, applyConsensusToDb } from '../quality/apply_consensus.js';
+import mongoose from 'mongoose';
 import dotenv from 'dotenv';
 import type {
     SearchResult,
@@ -27,9 +30,9 @@ export interface EngineSearchOptions {
     /**
      * Enables searchId-scoped distributed pagination (live mode only): `pageSize`
      * items are split evenly across the participating source-endpoints, and each
-     * resumes from its cached cursor. `fresh` resets those cursors (page 1).
+     * serves its slice of the requested `page`. `fresh` marks page 1.
      */
-    pagination?: { pageSize: number; fresh: boolean };
+    pagination?: { pageSize: number; page: number; fresh: boolean };
 }
 
 /**
@@ -53,6 +56,12 @@ export default class ReevEngine extends EventEmitter {
     private activeSearches = new Map<string, SearchStatus>();
     private searchHandles = new Map<string, TaskHandle[]>();
     private liveResults = new Map<string, Record<string, unknown>[]>();
+    /**
+     * Cross-source agreement fingerprints, accumulated per search. Workers can't
+     * compute consensus — each one sees a single endpoint — so the engine
+     * collects here and resolves once every source has reported.
+     */
+    private consensus = new ConsensusCollector();
     private readonly maxConcurrent: number = config.MAX_CONCURRENT_SEARCHES;
     private pluginRegistry: PluginRegistry;
 
@@ -162,12 +171,19 @@ export default class ReevEngine extends EventEmitter {
                 this.activeSearches.set(searchId, { pending: totalTasks, total: totalTasks, query });
                 this.searchHandles.set(searchId, handles);
                 this.liveResults.set(searchId, []);
+                this.consensus.open(searchId);
                 this.emit('search:started', { searchId, query, totalTasks } satisfies SearchStartedEvent);
+
+                // Whether any source in this run persists. Decides which
+                // consensus pass runs at completion: a DB update or an
+                // in-memory revision of the live results.
+                const anyPersisted = runnable.some((r) => r.task.persist !== false);
 
                 // Forwards `{ type: 'saved' }` progress messages from workers
                 // as `search:saved` engine events so consumers can react as
                 // soon as data lands in the DB (no need to wait for endpoint
-                // pagination to complete).
+                // pagination to complete). Also harvests the consensus
+                // fingerprints the worker attaches to each batch.
                 const onWorkerProgress = (
                     apiName: string,
                     endPointName: string,
@@ -176,6 +192,7 @@ export default class ReevEngine extends EventEmitter {
                     if (!msg || typeof msg !== 'object') return;
                     const m = msg as Record<string, unknown>;
                     if (m.type === 'saved' && typeof m.count === 'number') {
+                        this.collectConsensus(searchId, m.consensus);
                         this.emit('search:saved', {
                             searchId,
                             apiName,
@@ -214,12 +231,20 @@ export default class ReevEngine extends EventEmitter {
                     if (completedTasks >= totalTasks) {
                         this.activeSearches.delete(searchId);
                         this.searchHandles.delete(searchId);
-                        this.emit('search:complete', {
-                            searchId,
-                            query,
-                            totalTasks,
-                            errors,
-                        } satisfies SearchCompleteEvent);
+
+                        // Every source has reported, so cross-source agreement is
+                        // now knowable. Refine the affected scores BEFORE
+                        // announcing completion, so a consumer that reads results
+                        // on `search:complete` never sees a stale single-source
+                        // score for a record two sources corroborated.
+                        void this.runConsensusPass(searchId, anyPersisted).finally(() => {
+                            this.emit('search:complete', {
+                                searchId,
+                                query,
+                                totalTasks,
+                                errors,
+                            } satisfies SearchCompleteEvent);
+                        });
                     }
                 };
 
@@ -231,6 +256,7 @@ export default class ReevEngine extends EventEmitter {
                     if (paginate && portions) {
                         entry.task.paginate = true;
                         entry.task.pageSize = portions[i];
+                        entry.task.page = opts.pagination!.page;
                         entry.task.fresh = opts.pagination!.fresh === true;
                     }
 
@@ -243,6 +269,7 @@ export default class ReevEngine extends EventEmitter {
                                 if (msg.type === 'results' && Array.isArray(msg.data)) {
                                     const live = this.liveResults.get(searchId);
                                     if (live) live.push(...(msg.data as Record<string, unknown>[]));
+                                    this.collectConsensus(searchId, msg.consensus);
                                 }
                             }
                             onTaskComplete(entry.endPointName, entry.apiName, err, result);
@@ -266,7 +293,57 @@ export default class ReevEngine extends EventEmitter {
     getLiveResults(searchId: string): Record<string, unknown>[] {
         const results = this.liveResults.get(searchId) ?? [];
         this.liveResults.delete(searchId);
+        this.consensus.clear(searchId);
         return results;
+    }
+
+    // ─── Consensus ───────────────────────────────────────────────────────────
+
+    /** Harvests the consensus fingerprints a worker attaches to a results batch. */
+    private collectConsensus(searchId: string, raw: unknown): void {
+        if (!Array.isArray(raw) || raw.length === 0) return;
+        this.consensus.add(searchId, raw as ConsensusEntry[]);
+    }
+
+    /**
+     * Resolves cross-source agreement for a finished search and applies it.
+     *
+     * Persisted results are updated in one bulk write; live results are revised
+     * in place in `liveResults`, since nothing was written for them. Never
+     * throws — a failed refinement leaves records with the single-source scores
+     * they were written with, which is a degraded result, not a broken one.
+     */
+    private async runConsensusPass(searchId: string, persisted: boolean): Promise<void> {
+        try {
+            const signals = this.consensus.resolve(searchId);
+            if (signals.size === 0) return;
+
+            const live = this.liveResults.get(searchId);
+            if (live && live.length > 0) {
+                applyConsensusToDocs(
+                    live as Array<{ id: string; quality?: Record<string, unknown>; trustScore?: number }>,
+                    signals,
+                    config.QUALITY_PROFILE,
+                );
+            }
+
+            if (persisted && mongoose.models['reevitems']) {
+                const updated = await applyConsensusToDb(
+                    mongoose.model('reevitems'),
+                    signals,
+                    config.QUALITY_PROFILE,
+                );
+                if (updated > 0) {
+                    logger.debug({ searchId, updated }, 'Consensus pass refined corroborated records');
+                }
+            }
+        } catch (err) {
+            logger.error({ err, searchId }, 'Consensus pass failed');
+        } finally {
+            // Live results are cleared by getLiveResults; for the persisted path
+            // nothing else will read this bucket, so release it either way.
+            if (!this.liveResults.has(searchId)) this.consensus.clear(searchId);
+        }
     }
 
     /**
@@ -304,12 +381,14 @@ export default class ReevEngine extends EventEmitter {
                 this.activeSearches.set(searchId, { pending: totalTasks, total: totalTasks, query });
                 this.searchHandles.set(searchId, handles);
                 this.liveResults.set(searchId, []);
+                this.consensus.open(searchId);
                 this.emit('search:started', { searchId, query, totalTasks } satisfies SearchStartedEvent);
 
                 const onStreamMessage = (endPointName: string, apiName: string, data: unknown) => {
                     if (data && typeof data === 'object') {
                         const msg = data as Record<string, unknown>;
                         if (msg.type === 'results' && Array.isArray(msg.data)) {
+                            this.collectConsensus(searchId, msg.consensus);
                             this.emit('search:data', {
                                 searchId,
                                 apiName,
@@ -349,12 +428,19 @@ export default class ReevEngine extends EventEmitter {
                     if (completedTasks >= totalTasks) {
                         this.activeSearches.delete(searchId);
                         this.searchHandles.delete(searchId);
-                        this.emit('search:complete', {
-                            searchId,
-                            query,
-                            totalTasks,
-                            errors,
-                        } satisfies SearchCompleteEvent);
+
+                        // Streamed items were already emitted, so this pass can
+                        // only refine what was persisted — subscribers that kept
+                        // the streamed copy should re-read to see the corroborated
+                        // score.
+                        void this.runConsensusPass(searchId, true).finally(() => {
+                            this.emit('search:complete', {
+                                searchId,
+                                query,
+                                totalTasks,
+                                errors,
+                            } satisfies SearchCompleteEvent);
+                        });
                     }
                 };
 
@@ -486,6 +572,9 @@ export default class ReevEngine extends EventEmitter {
             handle.stop();
         }
         this.searchHandles.delete(searchId);
+        // An abandoned search never reaches the consensus pass, so release its
+        // fingerprints here rather than letting them accumulate.
+        this.consensus.clear(searchId);
     }
 
     getSearchStatus(searchId: string): SearchStatus | null {

@@ -127,16 +127,49 @@ Every `plugin.yaml` must contain these top-level fields:
 | `lookups` | object | no | — | Reference data fetches. See [Lookups](#lookups). |
 | `behavior` | object | no | `{ type: "standard" }` | Standard or AI-enriched mode. See [Behavior Modes](#8-behavior-modes). |
 
-### Trust Score
+### Trust Score / source profile
 
 ```yaml
 trustScore:
-  source: 9.0              # 0–10 scale, trust in raw API data
-  tier: paid_community      # data quality tier label
-  aiEnriched: 8.0           # optional, used when behavior is ai_enriched
+  source: 9.0              # 0–10 scale, trust in raw API data      (required)
+  tier: paid_community     # provenance tier                        (required)
+  aiEnriched: 8.0          # 0–10, used when behavior is ai_enriched
+
+  # ── Optional quality-model fields. Every one of these defaults from
+  #    `tier`, so an existing manifest needs no changes. ──
+  reliability: 90          # 0–100 historical correctness / uptime of the source
+  authority: 75            # 0–100 weight of this source's vote when sources disagree
+  independent: true        # is this an independent organisation? (see below)
+  refreshIntervalHours: 48 # how fast this source's data goes stale
 ```
 
-The blended trust score combines `source` and `aiEnriched` with relevance and quality modifiers, clamped to `[0, 10]`.
+These feed the six-attribute quality model (see ARCHITECTURE.md). `tier` must be
+one of: `paid_official`, `paid_structured`, `paid_community`, `free_structured`,
+`ai_enriched`, `free_unverified`, `scraped`, `unverified`, `unknown` — an
+unrecognised tier is now a **validation error** rather than a silent downgrade
+to the lowest profile.
+
+Two fields deserve thought rather than a copied default:
+
+- **`authority`** decides who wins when sources disagree. A first-party API that
+  owns the data should outrank an aggregator reporting on it.
+- **`independent`** should be `false` for anything that republishes other
+  people's data (search indexes, scrapers, mirrors). Two non-independent sources
+  agreeing may be one upstream error repeated, so their corroboration is
+  weighted down.
+
+Tier defaults (`src/commons/quality/tier_defaults.ts`):
+
+| tier | sourceTrust | reliability | authority | independent | refreshHrs |
+|---|---|---|---|---|---|
+| `paid_official` | 95 | 97 | 100 | yes | 24 |
+| `paid_structured` | 88 | 93 | 85 | yes | 24 |
+| `paid_community` | 85 | 90 | 75 | yes | 48 |
+| `free_structured` | 70 | 82 | 55 | yes | 24 |
+| `ai_enriched` | 72 | 80 | 50 | no | 12 |
+| `free_unverified` | 55 | 65 | 35 | yes | 24 |
+| `scraped` | 50 | 60 | 30 | no | 12 |
+| `unverified` / `unknown` | 40 | 50 | 20 | no | 24 |
 
 ### Environment Variable Placeholders
 
@@ -303,6 +336,8 @@ endpoints:
   - name: searchMovie              # endpoint identifier
     path: /search/movie            # appended to baseUrl
     method: GET                    # GET or POST
+    category: movie                # schema registry key, or "inferenced" (AI picks)
+    subcategory: Feature Film      # optional finer classification for these items
     params:                        # static query params (optional)
       language: en-US
       include_adult: "false"
@@ -316,6 +351,67 @@ The full request URL is built as:
 ```
 <baseUrl><path>?<searchParam>=<query>&<pagination.param>=<page>&<...params>&<auth params>
 ```
+
+### Categories & Subcategories
+
+`category` must be a schema registry key (§7) or `inferenced`, which defers
+classification to the AI at runtime. `subcategory` is a finer label written onto
+every persisted item from the endpoint; for `ai_enriched` sources it is derived
+per item instead of taken from the manifest.
+
+**`inferenced` never reaches the database.** It is a manifest-level instruction,
+not a category: it backs no schema, so a record stored under it could be neither
+validated nor scored against one. When runtime classification produces nothing —
+AI disabled, crawl failed, provider error — the record is stored under `google`,
+the registry's generic web-page category, and its `itemInfo` is built from the
+endpoint's `schemaMapper` and validated against that schema. An unclassified
+result is therefore shaped exactly like a classified one; only `enriched: false`
+and `status: "unknown"` distinguish it. Deterministic sources are unaffected —
+their mapper output is stored verbatim under their declared category.
+
+To discover what the service covers — every category, the domain it groups
+under, its description and the subcategories recognised beneath it:
+
+```
+GET /api/categories                      # real categories only
+GET /api/categories?inferenced=true      # plus the `inferenced` pseudo-category
+```
+
+```json
+{
+  "count": 43,
+  "domains": [{ "key": "entertainment", "label": "Entertainment" }, ...],
+  "categories": [
+    {
+      "key": "movie",
+      "label": "Movie",
+      "domain": "entertainment",
+      "domainLabel": "Entertainment",
+      "description": "Films, movies, cinema",
+      "dynamic": false,
+      "subcategories": ["Feature Film", "Documentary", "Short Film", ...]
+    }
+  ],
+  "subcategories": ["Actor", "Aircraft", "Album", ...]
+}
+```
+
+Everything in this payload is read off the schema registry
+(`src/commons/schemas/schema_registry.ts`), where each entry carries its
+`label`, `domain` and `subcategories` next to the Mongoose schema. A category
+exists because a schema is registered for it, so categories a plugin registers
+at runtime appear alongside the built-ins (flagged `dynamic: true`) and adding
+a built-in schema needs no separate bookkeeping.
+
+Categories and subcategories are **independent vocabularies**. Each category
+carries the subcategories most often seen under it, but the top-level
+`subcategories` array is the flat union of them all, and any category may be
+paired with any subcategory. Neither list is closed — any non-empty string
+validates.
+
+The same payload is served at `GET /api/admin/categories` for the portal, whose
+endpoint editor uses the two flat lists to populate its category and
+subcategory pickers.
 
 ### Schema Mapper
 

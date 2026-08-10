@@ -22,7 +22,7 @@ import logger from '../utils/logger.js';
  * Redis pub/sub semantics.
  */
 
-export type SearchBusEventType = 'saved' | 'data' | 'error' | 'complete' | 'result';
+export type SearchBusEventType = 'started' | 'saved' | 'data' | 'error' | 'complete' | 'result';
 
 export interface SearchBusEvent {
     type: SearchBusEventType;

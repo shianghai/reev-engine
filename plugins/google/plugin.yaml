@@ -1,7 +1,7 @@
 name: google
 displayName: Google Custom Search
 version: 1.0.0
-enabled: false
+enabled: true
 auth:
   type: none
   paramName: key
@@ -10,10 +10,18 @@ behavior:
   type: ai_enriched
   crawl:
     enabled: true
-    concurrency: 5
-    timeoutMs: 6000000
-    maxContentLength: 500000000
-    maxTextLength: 80000000
+    # Crawl + enrich all results in one parallel batch so cold ai_enriched
+    # latency is bounded by the slowest single page, not sequential batches.
+    concurrency: 10
+    # Per-page fetch timeout. Kept tight so one slow page can't blow the
+    # whole search's latency budget.
+    timeoutMs: 8000
+    # Stop downloading a page after this many bytes (2 MB) — typical pages are
+    # far smaller; this only guards against pathologically large responses.
+    maxContentLength: 2000000
+    # Keep at most this many characters of extracted text. The AI only reads the
+    # first few thousand chars anyway (AI_CLASSIFY_TEXT_LIMIT), so 20k is ample.
+    maxTextLength: 20000
   imageUrlFallback:
     sourcePath:
       - pagemap
@@ -26,6 +34,15 @@ trustScore:
   source: 7
   tier: free_structured
   aiEnriched: 8
+  # ── Quality-model profile (all optional; omitted fields default from `tier`) ──
+  # Google indexes other people's pages rather than owning the data, so it is
+  # NOT an independent corroborating organisation — two web results agreeing
+  # can easily be the same upstream error repeated. Its vote is weighted low
+  # against a first-party API.
+  reliability: 82
+  authority: 50
+  independent: false
+  refreshIntervalHours: 12
 idProps:
   - title
   - url

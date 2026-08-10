@@ -4,6 +4,7 @@ import { TokenBucket } from '../../utils/rate_limiter.js';
 import { config } from '../../config.js';
 import logger from '../../utils/logger.js';
 import { getCachedExtraction, setCachedExtraction } from './cache.js';
+import { aiBreakerOpen, tripAiBreakerIfFatal } from './breaker.js';
 
 // ─── Rate Limiter ────────────────────────────────────────────────────────────
 
@@ -65,6 +66,10 @@ export async function extract<T extends z.ZodTypeAny>(
         const cached = await getCachedExtraction(instruction, content, schema);
         if (cached !== undefined) return cached;
     }
+
+    // The provider already rejected our credentials — a cache miss here would
+    // otherwise cost three doomed round-trips per item.
+    if (aiBreakerOpen()) return null;
 
     const systemPrompt = [
         'You are a structured data extraction engine.',
@@ -130,6 +135,9 @@ export async function extract<T extends z.ZodTypeAny>(
             return parsed;
         } catch (err) {
             lastError = err;
+            // Auth/billing rejections repeat forever — stop retrying and open
+            // the breaker so the rest of the batch skips the provider outright.
+            if (tripAiBreakerIfFatal(err)) return null;
             logger.warn({ attempt, err: (err as Error).message }, 'AI extraction attempt failed');
         }
     }

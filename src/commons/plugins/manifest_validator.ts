@@ -4,10 +4,23 @@
 
 import type { PluginManifest } from './types.js';
 import { isValidCategoryKey, getCategoryFields } from '../schemas/schema_registry.js';
+import { isKnownTier, knownTiers } from '../quality/tier_defaults.js';
 import logger from '../utils/logger.js';
 
 /** Sentinel category for AI-classified endpoints: the schema is chosen at runtime. */
 export const INFERENCED_CATEGORY = 'inferenced';
+
+/**
+ * Category an `inferenced` endpoint's results are stored under when runtime
+ * classification produces nothing (AI disabled, crawl failed, provider error).
+ *
+ * The sentinel must never reach the database: it backs no schema, so a record
+ * carrying it can be neither validated nor scored against one, and it is not a
+ * value any consumer of `/api/categories` will recognise. `google` is the
+ * registry's designated generic web-page category — a crawled search result
+ * that couldn't be classified is precisely that.
+ */
+export const INFERENCED_FALLBACK_CATEGORY = 'google';
 
 export interface ValidationResult {
     valid: boolean;
@@ -271,8 +284,40 @@ export function validateManifest(manifest: unknown): ValidationResult {
         errors.push('Missing required field: "trustScore"');
     } else {
         const ts = m['trustScore'] as Record<string, unknown>;
-        if (typeof ts['source'] !== 'number') errors.push('trustScore.source must be a number');
-        if (typeof ts['tier'] !== 'string') errors.push('trustScore.tier must be a string');
+
+        if (typeof ts['source'] !== 'number') {
+            errors.push('trustScore.source must be a number');
+        } else if (ts['source'] < 0 || ts['source'] > 10) {
+            errors.push('trustScore.source must be between 0 and 10');
+        }
+
+        if (typeof ts['aiEnriched'] === 'number' && (ts['aiEnriched'] < 0 || ts['aiEnriched'] > 10)) {
+            errors.push('trustScore.aiEnriched must be between 0 and 10');
+        }
+
+        // An unrecognised tier silently falls back to the lowest source profile,
+        // so catch typos here rather than letting them quietly downgrade a source.
+        if (typeof ts['tier'] !== 'string') {
+            errors.push('trustScore.tier must be a string');
+        } else if (!isKnownTier(ts['tier'])) {
+            errors.push(`trustScore.tier "${ts['tier']}" is not a recognised tier (one of: ${knownTiers().join(', ')})`);
+        }
+
+        // ── Optional quality-model overrides (0–100) ──
+        for (const key of ['reliability', 'authority'] as const) {
+            const value = ts[key];
+            if (value === undefined) continue;
+            if (typeof value !== 'number' || value < 0 || value > 100) {
+                errors.push(`trustScore.${key} must be a number between 0 and 100`);
+            }
+        }
+        if (ts['independent'] !== undefined && typeof ts['independent'] !== 'boolean') {
+            errors.push('trustScore.independent must be a boolean');
+        }
+        if (ts['refreshIntervalHours'] !== undefined
+            && (typeof ts['refreshIntervalHours'] !== 'number' || ts['refreshIntervalHours'] <= 0)) {
+            errors.push('trustScore.refreshIntervalHours must be a positive number');
+        }
     }
 
     // ── idProps ──

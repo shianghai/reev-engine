@@ -17,6 +17,7 @@ import {
     singleSearchHandler,
     bulkSearchHandler,
 } from '../controllers/admin_controller.js';
+import { listCategoriesHandler } from '../controllers/categories_controller.js';
 
 const router = Router();
 
@@ -32,6 +33,11 @@ router.options(/.*/, (_req, res) => res.sendStatus(204));
 
 // ─── Health / status ─────────────────────────────────────────────────────────
 router.get('/status', statusHandler);
+
+// ─── Categories ──────────────────────────────────────────────────────────────
+// Same handler as the public /api/categories; the portal's endpoint editor
+// reads it (with ?inferenced=true) to populate its category/subcategory pickers.
+router.get('/categories', listCategoriesHandler);
 
 // ─── Items ───────────────────────────────────────────────────────────────────
 router.get('/items', listItemsHandler);

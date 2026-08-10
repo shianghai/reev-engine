@@ -1,14 +1,12 @@
 import { isMainThread, parentPort } from 'node:worker_threads';
 import EndPointHandler from '../classes/end_point_handler.js';
 import 'dotenv/config';
-import { saveResponse, getPhraseCache } from '../utils/mongo_utils.js';
+import { saveResponse, getPhraseCache, buildReevDocuments } from '../utils/mongo_utils.js';
 import PhraseCache from '../classes/phrase_cache.js';
 import ConnectionManager from '../services/connection_manager.js';
 import ReevItemSchema from '../schemas/reev_item_schema.js';
 import logger from '../utils/logger.js';
 import GenericApiWrapper from '../plugins/generic_wrapper.js';
-import { createClient, type RedisClientType } from 'redis';
-import { config } from '../config.js';
 import { DEFAULT_PAGE_SIZE } from '../constants.js';
 import { SearchPaginationCache, type EndpointCursor } from '../services/search_pagination_cache.js';
 import { buildDefaultPipeline, buildPipelineContext } from '../pipeline/index.js';
@@ -111,7 +109,7 @@ if (!isMainThread && parentPort) {
         // resuming from (and advancing) the cursor cached for the searchId. This
         // path never persists and never runs the full pagination loop.
         if (task.paginate) {
-            await runPaginatedPortion(task, wrapper, workerLog, pipeline, pipelineCtx);
+            await runPaginatedPortion(task, wrapper, workerLog, pipeline, pipelineCtx, dbItemProps, _idProps);
             return;
         }
 
@@ -142,8 +140,12 @@ if (!isMainThread && parentPort) {
                 data.results = await pipeline.run(data.results, pipelineCtx);
 
                 if (!shouldPersist) {
-                    // Stream results back to main thread without saving to DB
-                    safePost({ type: 'results', data: data.results });
+                    // Stream results back to main thread without saving to DB.
+                    // Live results go through the SAME scorer as persisted ones,
+                    // so a non-persisting source is not left for controllers to
+                    // invent a trust score for.
+                    const live = buildReevDocuments(data.results, dbItemProps, _idProps, schemaMapper);
+                    safePost({ type: 'results', data: live.docs, consensus: live.consensusEntries });
                     const nextPage = wrapper.getNextPage(response);
                     if (nextPage > 0 && data.currentPage <= data.totalPages) {
                         endPointHandler.emit('saved', nextPage, data.totalPages);
@@ -168,7 +170,7 @@ if (!isMainThread && parentPort) {
                 // recognises as progress and forwards via `onProgress`.
                 const savedCount = Array.isArray(data.results) ? data.results.length : 0;
                 if (savedCount > 0) {
-                    safePost({ type: 'saved', count: savedCount });
+                    safePost({ type: 'saved', count: savedCount, consensus: result?.consensusEntries ?? [] });
                 }
 
                 // Stream results back to main thread in addition to saving
@@ -225,10 +227,12 @@ if (!isMainThread && parentPort) {
 }
 
 /**
- * Runs the searchId-scoped paginated portion for one source-endpoint:
- * reads the cached cursor (or starts fresh), fetches exactly `task.pageSize`
- * items, posts them once as the terminal message, and stores the advanced
- * cursor so the next request for this searchId resumes precisely.
+ * Runs the searchId-scoped paginated portion for one source-endpoint and one
+ * client `page`: resolves where this page begins for the endpoint (cached start
+ * cursor → cheap resume; cache miss → recompute from page 1 by skipping the
+ * earlier pages' items), fetches exactly `task.pageSize` items, posts them once
+ * as the terminal message, and caches the start of the NEXT page so the next
+ * request resumes precisely and re-requesting this page is idempotent.
  */
 async function runPaginatedPortion(
     task: WorkerTask,
@@ -236,40 +240,61 @@ async function runPaginatedPortion(
     log: Logger,
     pipeline: Pipeline,
     pipelineCtx: PipelineContext,
+    dbItemProps: DbItemProps,
+    idProps: string[],
 ): Promise<void> {
     const portion = typeof task.pageSize === 'number' ? task.pageSize : DEFAULT_PAGE_SIZE;
+    const page = typeof task.page === 'number' && task.page > 0 ? task.page : 1;
     const endpointId = SearchPaginationCache.endpointId(task.categoryName, task.apiName, task.endPointName);
 
-    const redis = createClient({ url: config.REDIS_URL }) as RedisClientType;
-    redis.on('error', (err: Error) => log.error({ err }, 'Paginated portion: redis error'));
+    // Use the shared Redis client (no Mongo) so the pagination cursor cache AND
+    // the ai_enriched AI-result cache (ai/cache.ts, which reads this same client)
+    // are both available on the live/direct path.
+    const connMgr = ConnectionManager.getInstance();
 
     try {
-        await redis.connect();
-        const cache = new SearchPaginationCache(redis);
+        await connMgr.ensureRedis();
+        const cache = new SearchPaginationCache(connMgr.getRedisClient());
 
-        const start: EndpointCursor = task.fresh
-            ? { page: 1, offset: 0, exhausted: false }
-            : (await cache.getCursor(task.searchId, endpointId)) ?? { page: 1, offset: 0, exhausted: false };
-
-        // Nothing to do: no portion allocated this round, or the source is spent.
-        if (portion <= 0 || start.exhausted) {
-            safePost({ type: 'results', data: [], hasMore: !start.exhausted });
+        if (portion <= 0) {
+            safePost({ type: 'results', data: [], hasMore: false });
             return;
         }
 
+        // Resolve this page's start position for the endpoint.
+        let start: EndpointCursor = { page: 1, offset: 0, exhausted: false };
+        let skip = 0;
+        if (page > 1) {
+            const cached = await cache.getCursor(task.searchId, endpointId, page);
+            if (cached) {
+                if (cached.exhausted) {
+                    safePost({ type: 'results', data: [], hasMore: false });
+                    return;
+                }
+                start = cached;
+            } else {
+                // Cache miss (jumped ahead / expired): recompute from the start by
+                // discarding the items belonging to the earlier pages.
+                skip = (page - 1) * portion;
+            }
+        }
+
         const { items, cursor, hasMore } = await fetchPortion(
-            wrapper, task.endPointName, task.schemaMapper, start, portion, log,
+            wrapper, task.endPointName, task.schemaMapper, start, portion, skip, log,
         );
         // Run the item pipeline on the final sliced portion (after fetchPortion's
-        // cursor-sensitive slicing) so name/type extraction runs on the live path too.
+        // cursor-sensitive slicing) so name/type extraction runs on the live path too,
+        // then score it exactly as the persist path would.
         const processed = await pipeline.run(items, pipelineCtx);
-        safePost({ type: 'results', data: processed, hasMore });
-        await cache.setCursor(task.searchId, endpointId, cursor);
+        const built = buildReevDocuments(processed, dbItemProps, idProps, task.schemaMapper ?? []);
+        safePost({ type: 'results', data: built.docs, consensus: built.consensusEntries, hasMore });
+        // Cache where the NEXT client page begins for this endpoint.
+        await cache.setCursor(task.searchId, endpointId, page + 1, cursor);
     } catch (err) {
         log.error({ err }, 'Paginated portion fetch failed');
         safePost({ type: 'results', data: [], hasMore: false });
     } finally {
-        try { await redis.disconnect(); } catch { /* already closed */ }
+        // The Redis client is shared/owned by ConnectionManager — do not disconnect.
         safeClose();
     }
 }
@@ -281,10 +306,11 @@ interface PortionResult {
 }
 
 /**
- * Fetches upstream pages starting at `start` (page + intra-page offset) and
- * accumulates up to `portion` parsed items, then reports where the next request
- * should resume. Stops early — mid-page — once the portion is satisfied, so no
- * item is skipped or repeated across pages.
+ * Fetches upstream pages starting at `start` (page + intra-page offset),
+ * optionally discarding the first `skip` items (used to recompute a jumped-to
+ * client page from the beginning), then accumulates up to `portion` parsed
+ * items and reports where the next request should resume. Stops early —
+ * mid-page — once the portion is satisfied, so no item is skipped or repeated.
  */
 async function fetchPortion(
     wrapper: ApiWrapper,
@@ -292,11 +318,14 @@ async function fetchPortion(
     schemaMapper: SchemaMapperEntry[] | undefined,
     start: EndpointCursor,
     portion: number,
+    skip: number,
     log: Logger,
 ): Promise<PortionResult> {
     const items: Record<string, unknown>[] = [];
     let page = start.page;
     let offset = start.offset;
+    let remainingSkip = Math.max(0, skip);
+    let firstPage = true;
     let totalPages = 0;
     let exhausted = false;
 
@@ -319,10 +348,32 @@ async function fetchPortion(
             break;
         }
 
+        // The first fetched page begins at `offset`; subsequent pages at 0.
+        let localStart = firstPage ? offset : 0;
+        firstPage = false;
+
+        // Discard leading items still owed to the skip window (jumped-to pages).
+        if (remainingSkip > 0) {
+            const available = pageItems.length - localStart;
+            if (remainingSkip >= available) {
+                remainingSkip -= available;
+                const next = wrapper.getNextPage(resp.data);
+                page = next > 0 ? next : page + 1;
+                offset = 0;
+                if (totalPages > 0 && page > totalPages) {
+                    exhausted = true;
+                    break;
+                }
+                continue;
+            }
+            localStart += remainingSkip;
+            remainingSkip = 0;
+        }
+
         const need = portion - items.length;
-        const slice = pageItems.slice(offset, offset + need);
+        const slice = pageItems.slice(localStart, localStart + need);
         items.push(...slice);
-        const consumed = offset + slice.length;
+        const consumed = localStart + slice.length;
 
         if (consumed >= pageItems.length) {
             // Whole page consumed — advance to the next page.

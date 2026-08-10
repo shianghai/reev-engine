@@ -5,6 +5,11 @@ import logger from '../utils/logger.js';
 import { TokenBucket } from '../utils/rate_limiter.js';
 import { config } from '../config.js';
 import { AI_CLASSIFY_TEXT_LIMIT } from '../constants.js';
+import { getCachedJson, setCachedJson } from './ai/cache.js';
+import { aiBreakerOpen, tripAiBreakerIfFatal } from './ai/breaker.js';
+
+/** Redis namespace for cached classify+extract results (keyed by phrase+category+pageText). */
+const CLASSIFY_CACHE_NS = 'ai:classify:';
 import type {
     CategoryKey,
     AIServiceOptions,
@@ -71,6 +76,17 @@ export default class AIService {
         if (!this.isConfigured) return null;
         if (!params.pageText || params.pageText.trim().length < 50) return null;
 
+        // Cache on (searchPhrase + endpoint category + result URL): the URL is
+        // stable across crawls, whereas page text drifts (ads/timestamps), so
+        // keying on the URL actually hits and re-uses the (2×) AI calls. Falls
+        // back to a short text prefix when no URL is available.
+        const link = (params.searchResult as { link?: string } | undefined)?.link;
+        const keyMaterial = link
+            ? `${params.searchPhrase}|${params.category ?? ''}|${link}`
+            : `${params.searchPhrase}|${params.category ?? ''}|${params.pageText.slice(0, 500)}`;
+        const cached = await getCachedJson<ClassifyAndExtractResult>(CLASSIFY_CACHE_NS, keyMaterial);
+        if (cached) return cached;
+
         try {
             // If the endpoint pins a concrete registry category, use it directly;
             // only "inferenced" (or an unset category) asks the AI to classify.
@@ -78,17 +94,20 @@ export default class AIService {
             const category = pinned && getCategoryFields(pinned) ? (pinned as CategoryKey) : await this._classifyContent(params);
             const fields = getCategoryFields(category);
 
+            let result: ClassifyAndExtractResult;
             if (!fields) {
-                return { category: 'Unknown', extractedData: null, aiContext: null };
+                result = { category: 'Unknown', extractedData: null, aiContext: null };
+            } else {
+                const { extractedData, aiContext } = await this._extractFields({
+                    category,
+                    fields,
+                    ...params,
+                });
+                result = { category, extractedData, aiContext };
             }
 
-            const { extractedData, aiContext } = await this._extractFields({
-                category,
-                fields,
-                ...params,
-            });
-
-            return { category, extractedData, aiContext };
+            await setCachedJson(CLASSIFY_CACHE_NS, keyMaterial, result);
+            return result;
         } catch (error: unknown) {
             logger.error({ error: (error as Error).message }, 'AIService.classifyAndExtract failed');
             return null;
@@ -234,6 +253,10 @@ Extract the "${params.category}" schema fields and AI context from this page.`;
         userPrompt: string,
         options: ChatCompletionOptions = {},
     ): Promise<string | null> {
+        // The provider already rejected our credentials; the SDK would retry
+        // twice more per call, and every crawled page makes two calls.
+        if (aiBreakerOpen()) return null;
+
         await this.rateLimiter.acquire();
 
         try {
@@ -252,6 +275,7 @@ Extract the "${params.category}" schema fields and AI context from this page.`;
 
             return this._extractJson(textBlock.text);
         } catch (error: unknown) {
+            tripAiBreakerIfFatal(error);
             logger.error({ error: (error as Error).message }, 'AIService._chatCompletion failed');
             return null;
         }

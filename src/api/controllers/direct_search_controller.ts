@@ -6,6 +6,7 @@ import logger from '../../commons/utils/logger.js';
 import ConnectionManager from '../../commons/services/connection_manager.js';
 import { SearchPaginationCache } from '../../commons/services/search_pagination_cache.js';
 import type { SearchBusEvent } from '../../commons/services/search_event_bus.js';
+import { applyLiveConsensus } from '../../commons/quality/apply_consensus.js';
 
 /**
  * Maximum delay (ms) the controller waits for portion results before responding
@@ -63,19 +64,18 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
         // searches the same sources, even if a later request omits the param.
         let sources = parseSourcesParam(req.query['sources']);
 
-        // Session: page 1 opens it; later pages require it (stable pageSize/split).
         const cache = new SearchPaginationCache(ConnectionManager.getInstance().getRedisClient());
-        const fresh = page <= 1;
-        if (fresh) {
-            await cache.createSession(searchId, { query, pageSize, sources, createdAt: Date.now() });
-        } else {
-            const session = await cache.getSession(searchId);
-            if (!session) {
-                res.status(400).json({ error: 'Unknown or expired searchId — restart from page 1' });
+        const session = await cache.getSession(searchId);
+        const fresh = !session;
+        if (!fresh) {
+            if(session.sources && sources.length > 0 && JSON.stringify(session.sources) !== JSON.stringify(sources)) {
+                res.status(400).json({ error: 'Sources cannot be changed mid search. Please start a new search session.' });
                 return;
             }
             pageSize = session.pageSize;
             sources = session.sources ?? [];
+        } else{
+            await cache.createSession(searchId, { query, pageSize, sources, createdAt: Date.now() });
         }
 
         // Aggregate every source's portion until the search completes (or the wait
@@ -87,18 +87,47 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
         const done = new Promise<void>((resolve) => { resolveDone = resolve; });
         const timer = setTimeout(resolveDone, SEARCH_WAIT_MS);
 
-        const handler = (evt: SearchBusEvent): void => {
-            if (evt.searchId !== searchId) return;
-            if (evt.type === 'result' || evt.type === 'data') {
-                const payload = (evt.payload ?? {}) as { items?: { data?: unknown[]; hasMore?: boolean } };
-                const items = payload.items;
-                if (items && Array.isArray(items.data)) {
-                    results.push(...(items.data as Record<string, unknown>[]));
-                    if (items.hasMore) hasMore = true;
-                }
-            } else if (evt.type === 'complete') {
+        // Resolve as soon as every source has reported (via `started`'s totalTasks
+        // + a completion count), so a dropped/late `complete` can't stall us until
+        // the timeout. `complete` and the timeout remain fallbacks.
+        let expected: number | null = null;
+        let received = 0;
+        const maybeDone = (): void => {
+            if (expected !== null && received >= expected) {
                 clearTimeout(timer);
                 resolveDone();
+            }
+        };
+
+        const handler = (evt: SearchBusEvent): void => {
+            if (evt.searchId !== searchId) return;
+            switch (evt.type) {
+                case 'started': {
+                    const p = evt.payload as { totalTasks?: number } | undefined;
+                    if (typeof p?.totalTasks === 'number') { expected = p.totalTasks; maybeDone(); }
+                    break;
+                }
+                case 'result':
+                case 'data': {
+                    const payload = (evt.payload ?? {}) as { items?: { data?: unknown[]; hasMore?: boolean } };
+                    const items = payload.items;
+                    if (items && Array.isArray(items.data)) {
+                        results.push(...(items.data as Record<string, unknown>[]));
+                        if (items.hasMore) hasMore = true;
+                    }
+                    received++;
+                    maybeDone();
+                    break;
+                }
+                case 'error':
+                    // A failed source still counts as reported.
+                    received++;
+                    maybeDone();
+                    break;
+                case 'complete':
+                    clearTimeout(timer);
+                    resolveDone();
+                    break;
             }
         };
 
@@ -115,7 +144,7 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
         // Client disconnect → stop waiting and tear down.
         req.on('close', () => { clearTimeout(timer); resolveDone(); });
 
-        searchPublisher.publish(query, { searchId, persist: false, paginate: true, pageSize, fresh, sources });
+        searchPublisher.publish(query, { searchId, persist: false, paginate: true, pageSize, page, fresh, sources });
 
         await done;
         if (unsubscribe) {
@@ -123,6 +152,12 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
                 logger.debug({ err, searchId }, 'direct search: unsubscribe error');
             }
         }
+
+        // Every source has now reported, so cross-source agreement is knowable.
+        // Results arrive already scored, but each worker only saw its own
+        // endpoint — this is the first point where corroboration between them
+        // can be measured, so refine the affected scores before responding.
+        applyLiveConsensus(results);
 
         if (!res.headersSent) {
             res.json({ searchId, query, page, pageSize, results, hasMore });

@@ -20,8 +20,14 @@ import ConnectionManager from '../../commons/services/connection_manager.js';
 import { SearchPaginationCache } from '../../commons/services/search_pagination_cache.js';
 import type { AppContext } from '../middleware/context.js';
 import type { ReevItem } from '../../commons/types/engine.js';
+import type { QualityScores, ReviewInfo } from '../../commons/quality/types.js';
+import { applyLiveConsensus } from '../../commons/quality/apply_consensus.js';
 import type { SearchBusEvent } from '../../commons/services/search_event_bus.js';
-import { validateManifest } from '../../commons/plugins/manifest_validator.js';
+import {
+    validateManifest,
+    INFERENCED_CATEGORY,
+    INFERENCED_FALLBACK_CATEGORY,
+} from '../../commons/plugins/manifest_validator.js';
 import { waitForFirstSave } from './search_controller.js';
 import * as items from '../admin/items.js';
 import * as plugins from '../admin/plugins.js';
@@ -55,13 +61,18 @@ export const statusHandler = wrap(async (_req, res) => {
 
 // ─── Items ───────────────────────────────────────────────────────────────────
 export const listItemsHandler = wrap(async (req, res) => {
-    const { search, category, trustTier } = req.query as Record<string, string>;
+    const { search, category, trustTier, reviewState } = req.query as Record<string, string>;
     const page = Math.max(1, parseInt(String(req.query['page'] ?? ''), 10) || 1);
     const pageSize = Math.min(
         MAX_PAGE_SIZE,
         Math.max(1, parseInt(String(req.query['pageSize'] ?? ''), 10) || DEFAULT_PAGE_SIZE),
     );
-    const result = await items.listItems({ search, category, trustTier, page, pageSize });
+    const minQualityRaw = parseFloat(String(req.query['minQuality'] ?? ''));
+    const minQuality = Number.isFinite(minQualityRaw) ? minQualityRaw : undefined;
+
+    const result = await items.listItems({
+        search, category, trustTier, reviewState, minQuality, page, pageSize,
+    });
     res.json(result);
 });
 
@@ -82,8 +93,15 @@ export const bulkDeleteItemsHandler = wrap(async (req, res) => {
     res.json({ deleted: count });
 });
 
+/**
+ * Saves a previewed search result. In this system the save IS the human
+ * approval, so the reviewer's identity travels with it and the item is
+ * re-scored with the verification factor populated.
+ */
 export const createItemHandler = wrap(async (req, res) => {
-    const created = await items.insertItem(req.body as items.Item);
+    const body = req.body as items.Item & { reviewer?: items.SaveReviewer };
+    const { reviewer, ...item } = body;
+    const created = await items.insertItem(item as items.Item, reviewer ?? {});
     res.status(201).json(created);
 });
 
@@ -201,13 +219,19 @@ export const updateEnvHandler = wrap(async (req, res) => {
 
 // ─── Search ────────────────────────────────────────────────────────────────
 interface SearchResult {
+    /** Deterministic record id — needed so a previewed result can be saved as-is. */
+    id?: string;
     category: string;
     sourceName: string;
     sourceUrl: string;
     sourceEndpoint: string;
     searchPhrase: string;
+    /** Legacy 0–10 column, derived from `quality.overall`. */
     trustScore: number;
     trustTier: string;
+    /** Multi-attribute quality breakdown. Present for every scored result. */
+    quality?: QualityScores | undefined;
+    review?: ReviewInfo | undefined;
     itemInfo: Record<string, unknown>;
 }
 
@@ -222,6 +246,7 @@ interface SearchOutcome {
 
 function toSearchResult(item: ReevItem): SearchResult {
     return {
+        id: item.id,
         category: item.category,
         sourceName: item.sourceName,
         sourceUrl: item.sourceUrl ?? '',
@@ -229,6 +254,8 @@ function toSearchResult(item: ReevItem): SearchResult {
         searchPhrase: item.searchPhrase,
         trustScore: item.trustScore,
         trustTier: String(item.trustTier),
+        quality: item.quality,
+        review: item.review,
         itemInfo: item.itemInfo,
     };
 }
@@ -402,19 +429,46 @@ async function collectLiveResults(
     const done = new Promise<void>((resolve) => { resolveDone = resolve; });
     const timer = setTimeout(resolveDone, timeoutMs);
 
-    const handler = (evt: SearchBusEvent): void => {
-        if (evt.searchId !== searchId) return;
-        if (evt.type === 'result' || evt.type === 'data') {
-            const payload = (evt.payload ?? {}) as { apiName?: string; endPointName?: string; items?: { data?: unknown[]; hasMore?: boolean } };
-            const items = payload.items;
-            if (items?.hasMore) hasMore = true;
-            const data = Array.isArray(items?.data) ? (items!.data as Record<string, unknown>[]) : [];
-            if (data.length > 0) {
-                collected.push({ apiName: payload.apiName, endPointName: payload.endPointName, data });
-            }
-        } else if (evt.type === 'complete') {
+    // Resolve as soon as every source has reported so a dropped/late `complete`
+    // can't stall until the timeout. `complete` and the timeout remain fallbacks.
+    let expected: number | null = null;
+    let received = 0;
+    const maybeDone = (): void => {
+        if (expected !== null && received >= expected) {
             clearTimeout(timer);
             resolveDone();
+        }
+    };
+
+    const handler = (evt: SearchBusEvent): void => {
+        if (evt.searchId !== searchId) return;
+        switch (evt.type) {
+            case 'started': {
+                const p = evt.payload as { totalTasks?: number } | undefined;
+                if (typeof p?.totalTasks === 'number') { expected = p.totalTasks; maybeDone(); }
+                break;
+            }
+            case 'result':
+            case 'data': {
+                const payload = (evt.payload ?? {}) as { apiName?: string; endPointName?: string; items?: { data?: unknown[]; hasMore?: boolean } };
+                const items = payload.items;
+                if (items?.hasMore) hasMore = true;
+                const data = Array.isArray(items?.data) ? (items!.data as Record<string, unknown>[]) : [];
+                if (data.length > 0) {
+                    collected.push({ apiName: payload.apiName, endPointName: payload.endPointName, data });
+                }
+                received++;
+                maybeDone();
+                break;
+            }
+            case 'error':
+                received++;
+                maybeDone();
+                break;
+            case 'complete':
+                clearTimeout(timer);
+                resolveDone();
+                break;
         }
     };
 
@@ -444,12 +498,30 @@ async function collectLiveResults(
  * selected sources. `pageSize` is split across sources and each resumes from its
  * cached cursor (`fresh` resets to page 1). Nothing is written to the database.
  */
+/**
+ * The category a live result is reported under.
+ *
+ * The worker resolves the real category per record — for an `inferenced`
+ * endpoint it is only known after AI classification — so the record wins over
+ * the manifest's declared value, which would otherwise flatten every correctly
+ * classified result back to the sentinel. The sentinel is never surfaced: an
+ * unclassified result reports the same generic web-page category it would be
+ * persisted under.
+ */
+function resolveCategory(record: Record<string, unknown>, declared: string | undefined): string {
+    const fromRecord = typeof record['category'] === 'string' ? record['category'].trim() : '';
+    if (fromRecord && fromRecord !== INFERENCED_CATEGORY) return fromRecord;
+    if (declared && declared !== INFERENCED_CATEGORY) return declared;
+    return INFERENCED_FALLBACK_CATEGORY;
+}
+
 async function liveSearch(
     ctx: AppContext,
     query: string,
     sources: string[],
     searchId: string,
     pageSize: number,
+    page: number,
     fresh: boolean,
 ): Promise<{ results: SearchResult[]; hasMore: boolean }> {
     const all = await plugins.listPlugins();
@@ -460,8 +532,16 @@ async function liveSearch(
     );
 
     const { groups, hasMore } = await collectLiveResults(ctx, searchId, ADMIN_SEARCH_WAIT_MS, () => {
-        ctx.searchPublisher.publish(query, { searchId, persist: false, paginate: true, pageSize, fresh, sources });
+        ctx.searchPublisher.publish(query, { searchId, persist: false, paginate: true, pageSize, page, fresh, sources });
     });
+
+    // Every source has reported, so cross-source agreement can now be measured.
+    // It has to be measured over the UNION of the groups — each group is one
+    // source, and agreement between sources is the whole point — so flatten
+    // first. The records are mutated in place, so the groups see the revision.
+    applyLiveConsensus(
+        groups.flatMap((g) => (Array.isArray(g.data) ? g.data : [])) as Array<Record<string, unknown>>,
+    );
 
     const results: SearchResult[] = [];
     for (const group of groups) {
@@ -476,14 +556,22 @@ async function liveSearch(
             const itemInfo = (record['itemInfo'] && typeof record['itemInfo'] === 'object'
                 ? record['itemInfo']
                 : record) as Record<string, unknown>;
+
+            // Live results now arrive fully scored — the worker runs them through
+            // the same scorer as persisted ones. The manifest is only a last
+            // resort for the provenance tier, never for the score itself: a
+            // fabricated number here is exactly what the quality model replaced.
             results.push({
-                category: String(endpoint?.category ?? record['category'] ?? 'web'),
+                ...(typeof record['id'] === 'string' ? { id: record['id'] } : {}),
+                category: resolveCategory(record, endpoint?.category),
                 sourceName: group.apiName ?? String(record['sourceName'] ?? plugin?.displayName ?? 'Engine'),
                 sourceUrl: String(plugin?.baseUrl ?? record['sourceUrl'] ?? ''),
                 sourceEndpoint: String(group.endPointName ?? record['sourceEndpoint'] ?? ''),
                 searchPhrase: query,
-                trustScore: Number(plugin?.trustScore?.source ?? record['trustScore'] ?? 5),
-                trustTier: String(plugin?.trustScore?.tier ?? record['trustTier'] ?? 'free_structured'),
+                trustScore: typeof record['trustScore'] === 'number' ? record['trustScore'] : 0,
+                trustTier: String(record['trustTier'] ?? plugin?.trustScore?.tier ?? 'unknown'),
+                quality: record['quality'] as QualityScores | undefined,
+                review: record['review'] as ReviewInfo | undefined,
                 itemInfo,
             });
         }
@@ -541,7 +629,7 @@ export const singleSearchHandler = wrap(async (req, res) => {
         effectivePageSize = session.pageSize;
     }
 
-    const { results, hasMore } = await liveSearch(req.ctx, query, sources, searchId, effectivePageSize, fresh);
+    const { results, hasMore } = await liveSearch(req.ctx, query, sources, searchId, effectivePageSize, page, fresh);
     return res.json({
         results,
         page,

@@ -210,6 +210,19 @@ export default class RabbitMQService {
     }
 
     /**
+     * Removes every message currently sitting on `queue` (including ones
+     * requeued after an unclean shutdown). Returns the number purged. Used at
+     * startup so the consumer never re-processes stale searches from a prior run.
+     */
+    async purgeQueue(queue: string): Promise<number> {
+        if (!this.channel || !this.ready) {
+            throw new RabbitMQUnavailableError();
+        }
+        const { messageCount } = await this.channel.purgeQueue(queue);
+        return messageCount;
+    }
+
+    /**
      * Cancels every active consumer so the broker stops delivering new messages.
      * Messages already delivered but not yet ACKed remain owned by this channel
      * and can still be ACKed before {@link shutdown} closes it — letting callers
@@ -261,7 +274,10 @@ export default class RabbitMQService {
             this.reconnectTimer = null;
         }
         try {
-            if (this.channel) await this.channel.close();
+            if (this.channel) {
+                await this.channel.close();
+                await this.channel.purgeQueue(config.RABBITMQ_SEARCH_QUEUE);
+            }
         } catch (err) {
             logger.warn({ err }, 'RabbitMQService: channel close error');
         }

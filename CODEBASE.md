@@ -72,7 +72,7 @@ src/
 │   └── api_processor.ts                  # Worker thread script — receives task, calls ApiWrapper, saves results
 │
 ├── schemas/
-│   ├── schema_registry.ts                # Schema registry — maps CategoryKey → Mongoose schema + description
+│   ├── schema_registry.ts                # Schema registry — maps CategoryKey → Mongoose schema, description, label, domain, subcategories
 │   ├── reev_item_schema.ts               # ReevItemSchema — unified item stored in `reevitems` collection
 │   └── categories/                       # Domain-split Mongoose sub-schemas (43 total)
 │       ├── index.ts                      # Barrel re-export of all category schemas
@@ -107,7 +107,7 @@ src/
 ├── utils/
 │   ├── axios_utils.ts                    # retryWithBackoff() — exponential backoff with jitter
 │   ├── logger.ts                         # pino singleton logger
-│   ├── mongo_utils.ts                    # buildReevItem(), computeBlendedTrustScore(), saveResponse(), etc.
+│   ├── mongo_utils.ts                    # buildReevItem(), buildReevDocuments(), saveResponse(), etc.
 │   ├── rate_limiter.ts                   # TokenBucket — generic token-bucket rate limiter
 │   ├── sanitize.ts                       # sanitizeSearchQuery() — input sanitization at API boundary
 │   └── schema_utils.ts                   # getSchemaData() — maps API response fields via schemaMapper
@@ -273,15 +273,41 @@ searchGoogle(page)
 
 Rate limiting: `TokenBucket` with configurable burst (default 10) and refill rate (default 3/sec) prevents overwhelming the OpenAI API during concurrent crawling.
 
-### 3.8 Trust Score Computation
+### 3.8 Quality Score Computation
+
+Six attributes, each 0–100, computed independently and combined into one
+`overall` that results are ranked by. Lives in `commons/quality/`.
 
 ```typescript
-computeBlendedTrustScore(apiTrust, aiContext):
-  base = source * 0.4 + aiEnriched * 0.6
-  + (relevance_score - 0.5) * 3        // range: -1.5 to +1.5
-  + quality modifier (high: +0.5, low: -0.5)
-  → clamped to [0, 10]
+computeQuality(factors):
+  Overall = 0.30 Accuracy + 0.20 Completeness + 0.15 Timeliness
+          + 0.15 Consistency + 0.10 Validity  + 0.10 Reliability
+
+  Accuracy    = 0.30 SourceTrust + 0.25 Consensus + 0.20 HumanVerification
+              + 0.15 ExtractionConfidence + 0.10 HistoricalAccuracy
+  Completeness= 0.7 requiredFieldRatio + 0.3 optionalFieldRatio
+  Timeliness  = 100 * 0.5 ^ (ageHours / source.refreshIntervalHours)
+  Consistency = 0.6 crossSourceAgreement + 0.4 internalRuleCompliance
+  Validity    = rulesPassed / rulesTotal   (any hard failure → 0)
+  Reliability = source.reliability, discounted by observed failure rate
+
+  trustScore  = overall / 10             // legacy 0–10 column
 ```
+
+Unavailable factors are **dropped and the remaining weights renormalised**
+(`weightedAverage` in `quality/weights.ts`), never counted as zero — an
+unreviewed, single-sourced record must not be floored.
+
+| File | Role |
+|---|---|
+| `quality/compute_quality.ts` | Orchestrator (pure); `factorsFromExplain` rebuilds inputs for re-scoring |
+| `quality/scorers/*.ts` | One file per attribute |
+| `quality/weights.ts` | All weights + `weightedAverage` renormalisation |
+| `quality/tier_defaults.ts` | `TrustTier` → source profile defaults |
+| `quality/signals.ts` | Record payload → completeness / validity / internal-consistency signals |
+| `quality/consensus.ts` | Cross-source agreement within one search run |
+| `quality/apply_consensus.ts` | The second pass — in-memory and bulk-write variants |
+| `quality/review.ts` | Human review → accuracy boost |
 
 ---
 
@@ -362,7 +388,8 @@ Tests use **vitest** and are co-located alongside source files or in `__tests__/
 | `utils/schema_utils.test.ts`               | Unit        | `getSchemaData()` — 6 tests                                                    |
 | `utils/axios_utils.test.ts`                | Unit        | `retryWithBackoff()` — 4 tests                                                 |
 | `utils/rate_limiter.test.ts`               | Unit        | `TokenBucket` — 8 tests                                                        |
-| `utils/mongo_utils.test.ts`                | Unit        | `buildReevItem`, `computeBlendedTrustScore`, `constructId`, `destructId` — 13  |
+| `utils/mongo_utils.test.ts`                | Unit        | `buildReevItem`, `buildReevDocuments`, `constructId`, `destructId` — 19        |
+| `quality/__tests__/*.test.ts`              | Unit        | Scorers, orchestrator, signals, consensus, consensus application — 107         |
 | `api/__tests__/search.integration.test.ts` | Integration | Express routes (supertest) — 10 tests                                          |
 
 Run: `npm test` (48 tests total)
@@ -385,7 +412,9 @@ Run: `npm test` (48 tests total)
 
 1. Add Mongoose schema in the appropriate domain file under `src/schemas/categories/`
 2. Export from `src/schemas/categories/index.ts`
-3. Add entry in `schema_registry.ts` with description
+3. Add entry in `schema_registry.ts` with `description`, `label`, `domain` and
+   `subcategories` — the registry is the single source of truth for the
+   `/api/categories` listing, so nothing else needs updating
 4. Add key to `CategoryKey` union in `types/ai.ts`
 
 ---

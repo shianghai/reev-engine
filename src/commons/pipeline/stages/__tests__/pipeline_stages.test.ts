@@ -58,12 +58,21 @@ describe('nameExtractionStage (deterministic)', () => {
 });
 
 describe('typeExtractionStage (non-ai)', () => {
-    it('sets configured subcategory, full confidence, and ok status without any LLM call', async () => {
+    it('sets configured subcategory and ok status without any LLM call', async () => {
         const items = [{}];
         await typeExtractionStage.process(items, ctx());
         expect(get(items[0]!, 'subcategory')).toBe('Movie');
-        expect(get(items[0]!, 'confidence')).toBe(1);
         expect(get(items[0]!, 'status')).toBe('ok');
+    });
+
+    it('leaves confidence UNSET — no extraction ran, so there is none to report', async () => {
+        // This used to be hard-coded to 1, which made every deterministic record
+        // look maximally AI-confident and let a fabricated factor dominate the
+        // accuracy blend. Absent means "not applicable"; the quality scorer
+        // renormalises around it.
+        const items = [{}];
+        await typeExtractionStage.process(items, ctx());
+        expect(get(items[0]!, 'confidence')).toBeUndefined();
     });
 
     it('omits subcategory when the endpoint does not configure one', async () => {
@@ -91,7 +100,7 @@ describe('default pipeline (non-ai, AI disabled)', () => {
         const item = out[0]!;
         expect(get(item, 'name')).toBe('Avatar');
         expect(get(item, 'subcategory')).toBe('Movie');
-        expect(get(item, 'confidence')).toBe(1);
+        expect(get(item, 'confidence')).toBeUndefined();
         expect(get(item, 'status')).toBe('ok');
         expect(get(item, 'relationships')).toEqual([]);
         expect(get(item, 'aliases')).toEqual([]);
