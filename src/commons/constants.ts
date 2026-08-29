@@ -34,6 +34,14 @@ export const DEFAULT_MAX_RETRIES = 5;
 /** Default base delay (ms) for exponential backoff. */
 export const DEFAULT_BASE_DELAY_MS = 1_000;
 
+/** Retries for one upstream page fetch on the live/paginated path. Deliberately
+ *  lower than `DEFAULT_MAX_RETRIES`: a direct search is a request the caller is
+ *  waiting on, so it must fail well inside `SEARCH_WAIT_MS`. */
+export const PORTION_FETCH_RETRIES = 2;
+
+/** Base backoff (ms) for `PORTION_FETCH_RETRIES`. */
+export const PORTION_FETCH_BASE_DELAY_MS = 400;
+
 // ─── Worker Pool ─────────────────────────────────────────────────────────────
 
 /** Maximum times a worker will be automatically respawned after a crash. */

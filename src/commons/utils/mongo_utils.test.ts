@@ -74,6 +74,60 @@ describe('buildReevItem', () => {
         expect(result.schemaData['resultLink']).toBe('https://example.com');
     });
 
+    // ── endpoints with a custom transformer ──
+
+    describe('preserveItemShape', () => {
+        it('keeps the transformer output verbatim instead of re-mapping it', () => {
+            const transformed = {
+                title: 'iPhone 15 Pro Max 256GB',
+                variants: { 'Black - Amazon': { price: 999, currency: 'USD' } },
+            };
+            const mapper = [{ title: 'title' }, { price: 'price' }];
+
+            const result = buildReevItem(transformed, baseDbProps, ['title'], mapper, {
+                preserveItemShape: true,
+            });
+
+            // The mapper names no `variants`, so re-mapping would drop it and
+            // add a null `price` the transformer deliberately nested away.
+            expect(result.schemaData['variants']).toEqual(transformed.variants);
+            expect(result.schemaData['title']).toBe('iPhone 15 Pro Max 256GB');
+            expect(result.schemaData).not.toHaveProperty('price');
+        });
+
+        it('strips the pipeline transport fields from the preserved item', () => {
+            const transformed = {
+                title: 'iPhone 15 Pro Max 256GB',
+                [PIPELINE_FIELDS.name]: 'iPhone 15 Pro Max 256GB',
+                [PIPELINE_FIELDS.subcategory]: 'Product',
+            };
+
+            const result = buildReevItem(transformed, baseDbProps, ['title'], [], {
+                preserveItemShape: true,
+            });
+
+            expect(result.schemaData).not.toHaveProperty(PIPELINE_FIELDS.name);
+            expect(result.schemaData).not.toHaveProperty(PIPELINE_FIELDS.subcategory);
+            // …but they still land on the top-level entity columns.
+            expect(result.name).toBe('iPhone 15 Pro Max 256GB');
+            expect(result.subcategory).toBe('Product');
+        });
+
+        it('leaves AI-extracted items on the extraction path', () => {
+            const item = {
+                _extractedData: { title: 'Inception' },
+                _classifiedCategory: 'movie',
+            };
+
+            const result = buildReevItem(item, baseDbProps, ['title'], [], {
+                preserveItemShape: true,
+            });
+
+            expect(result.schemaData).toEqual({ title: 'Inception' });
+            expect(result.schemaData).not.toHaveProperty('_extractedData');
+        });
+    });
+
     // ── `inferenced` endpoints (ai_enriched sources like Google) ──
 
     describe('when an inferenced endpoint fails to classify', () => {

@@ -49,7 +49,7 @@ async function main(): Promise<void> {
         pluginWatcher.start();
     }
 
-    // Plugin hot-reload.
+    // Env hot-reload.
     let envFileWatcher: FileWatcher | null = null;
     envFileWatcher = new FileWatcher(process.cwd(), '.env', () => engine.reloadEnv());
     envFileWatcher.start();

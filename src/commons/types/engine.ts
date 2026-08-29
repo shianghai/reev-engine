@@ -30,6 +30,8 @@ export interface SearchResultEvent {
     searchId: string;
     endPointName: string;
     apiName: string;
+    /** Plugin id the result came from (e.g. "golly") — the value callers pass in `sources`. */
+    source: string;
     result: unknown;
 }
 
@@ -51,6 +53,8 @@ export interface SearchDataEvent {
     searchId: string;
     apiName: string;
     endPointName: string;
+    /** Plugin id the items came from (e.g. "golly") — the value callers pass in `sources`. */
+    source: string;
     items: Record<string, unknown>[];
 }
 

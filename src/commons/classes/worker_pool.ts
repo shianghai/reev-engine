@@ -8,6 +8,7 @@ import { config } from '../config.js';
 import { MAX_WORKER_RESPAWNS } from '../constants.js';
 
 const WORKER_TASK_TIMEOUT_MS = config.WORKER_TASK_TIMEOUT_MS;
+const QUEUE_WAIT_TIMEOUT_MS = config.QUEUE_WAIT_TIMEOUT_MS;
 
 const kTaskInfo = Symbol('kTaskInfo');
 const kStreamInfo = Symbol('kStreamInfo');
@@ -32,8 +33,17 @@ interface WorkerWithTaskInfo extends Worker {
 
 /** Tracks how many times a worker slot has been respawned. */
 const kRespawnCount = Symbol('kRespawnCount');
+/**
+ * Set the moment a worker is known to be going away (its `exit` fired). A
+ * retired worker must never be handed another task — workers are long-lived and
+ * are returned to `freeWorkers` after every task, so without this flag the
+ * synchronous `kWorkerFreedEvent` could dispatch to a thread that is already
+ * tearing down.
+ */
+const kRetired = Symbol('kRetired');
 interface RespawnableWorker extends WorkerWithTaskInfo {
     [kRespawnCount]?: number;
+    [kRetired]?: boolean;
 }
 
 interface QueueEntry {
@@ -41,6 +51,10 @@ interface QueueEntry {
     callback: TaskCallback;
     onProgress?: StreamMessageCallback;
     stopped: boolean;
+    /** Streaming entries only — replayed when the entry is finally dispatched. */
+    onMessage?: StreamMessageCallback;
+    /** Fails the entry if it is never dispatched (see QUEUE_WAIT_TIMEOUT_MS). */
+    timer?: ReturnType<typeof setTimeout>;
 }
 
 class WorkerPoolTaskInfo extends AsyncResource {
@@ -108,15 +122,52 @@ export default class WorkerPool extends EventEmitter {
         }
 
         this.on(kWorkerFreedEvent, () => {
-            // Skip entries that were stopped while queued
+            // Skip entries that were stopped (or timed out) while queued
             while (this.tasks.length > 0 && this.tasks[0]!.stopped) {
-                this.tasks.shift();
+                const dead = this.tasks.shift()!;
+                clearTimeout(dead.timer);
             }
-            if (this.tasks.length > 0) {
-                const entry = this.tasks.shift()!;
+            if (this.tasks.length === 0) return;
+            if (!this._hasFreeWorker()) return;
+
+            const entry = this.tasks.shift()!;
+            clearTimeout(entry.timer);
+            if (entry.onMessage) {
+                this._dispatchStreamingToWorker(entry.task, entry.onMessage, entry.callback);
+            } else {
                 this._dispatchToWorker(entry.task, entry.callback, entry.onProgress);
             }
         });
+    }
+
+    /** True when at least one live (non-retired) worker is idle. */
+    private _hasFreeWorker(): boolean {
+        return this.freeWorkers.some((w) => !w[kRetired]);
+    }
+
+    /**
+     * Pops the next idle worker, discarding any that retired while sitting in
+     * `freeWorkers`. Returns null when the pool has nothing live to offer.
+     */
+    private _takeFreeWorker(): RespawnableWorker | null {
+        while (this.freeWorkers.length > 0) {
+            const worker = this.freeWorkers.pop()!;
+            if (!worker[kRetired]) return worker;
+        }
+        return null;
+    }
+
+    /**
+     * Last-resort guard against a fully drained pool: workers are long-lived, so
+     * an empty `workers` array means every thread died. Rebuild rather than
+     * queueing tasks that could never be dispatched.
+     */
+    private _ensureWorkers(): void {
+        if (this.closed || this.workers.length > 0) return;
+        logger.error({ threads: this._numThreads }, 'Worker pool drained — recreating workers');
+        for (let i = 0; i < this._numThreads; i++) {
+            this.addNewWorker();
+        }
     }
 
     /** Monotonic counter to give each spawned worker a unique label. */
@@ -179,35 +230,34 @@ export default class WorkerPool extends EventEmitter {
         logger.debug({ threadId: worker.threadId }, 'Worker created');
 
         worker.on('message', (result: unknown) => {
+            // Only an explicit `{ __taskDone: true }` envelope ends a task; every
+            // other message is intermediate. See `_isTerminal`.
+            const terminal = this._isTerminal(result);
+            const payload = terminal ? (result as { payload?: unknown }).payload : result;
+
             // ── Streaming task ──
             if (worker[kStreamInfo]) {
-                const isFinal = this._isStreamFinalMessage(result);
-                if (isFinal) {
-                    worker[kStreamInfo].done(null, result);
-                    worker[kStreamInfo] = null;
-                    this.activeTasks--;
-                    this.freeWorkers.push(worker);
-                    this.emit(kWorkerFreedEvent);
-                } else {
+                if (!terminal) {
                     worker[kStreamInfo].message(result);
                     return; // Don't free worker — more messages expected
                 }
+                worker[kStreamInfo].done(null, payload);
+                worker[kStreamInfo] = null;
+                this._releaseWorker(worker);
             }
             // ── Regular (one-shot) task ──
             else if (worker[kTaskInfo]) {
-                // Intermediate progress messages (e.g. `{ type: 'saved' }`)
-                // do NOT complete the task — forward them to onProgress
-                // and keep the worker busy until the real terminal message.
-                if (this._isTaskProgressMessage(result)) {
+                // Intermediate messages (e.g. `{ type: 'saved' }`, per-page
+                // `{ type: 'results' }`) do NOT complete the task — forward them
+                // to onProgress and keep the worker busy until the terminal one.
+                if (!terminal) {
                     worker[kTaskInfo].progress(result);
                     return;
                 }
 
-                worker[kTaskInfo].done(null, result);
+                worker[kTaskInfo].done(null, payload);
                 worker[kTaskInfo] = null;
-                this.activeTasks--;
-                this.freeWorkers.push(worker);
-                this.emit(kWorkerFreedEvent);
+                this._releaseWorker(worker);
             }
 
             if (this.activeTasks === 0 && this.tasks.length === 0) {
@@ -243,6 +293,9 @@ export default class WorkerPool extends EventEmitter {
         });
 
         worker.on('exit', (code: number) => {
+            // Mark first: a synchronous `kWorkerFreedEvent` elsewhere in this
+            // tick must not hand this thread another task.
+            worker[kRetired] = true;
             if (this.closed) return;
 
             // Remove the dead worker from both arrays
@@ -266,10 +319,14 @@ export default class WorkerPool extends EventEmitter {
 
             const respawns = worker[kRespawnCount] ?? 0;
 
-            if (code !== 0 && respawns < MAX_WORKER_RESPAWNS) {
+            // Workers are long-lived and keep their port open across tasks, so
+            // ANY exit is abnormal — including code 0. Replacing only on a
+            // non-zero code is what let the pool silently drain to nothing after
+            // the first search, leaving every later request to queue forever.
+            if (respawns < MAX_WORKER_RESPAWNS) {
                 logger.warn(
                     { threadId: worker.threadId, exitCode: code, respawns: respawns + 1 },
-                    'Worker exited unexpectedly — respawning',
+                    'Worker exited — respawning',
                 );
 
                 const replacement = this._createWorker();
@@ -278,7 +335,7 @@ export default class WorkerPool extends EventEmitter {
                 this.workers.push(replacement);
                 this.freeWorkers.push(replacement);
                 this.emit(kWorkerFreedEvent);
-            } else if (code !== 0) {
+            } else {
                 logger.error(
                     { threadId: worker.threadId, exitCode: code, maxRespawns: MAX_WORKER_RESPAWNS },
                     'Worker exceeded max respawns — not replacing',
@@ -288,42 +345,71 @@ export default class WorkerPool extends EventEmitter {
     }
 
     runTask(task: unknown, callback: TaskCallback, onProgress?: StreamMessageCallback): TaskHandle {
-        if (this.freeWorkers.length === 0) {
-            const entry: QueueEntry = { task, callback, onProgress, stopped: false };
-            this.tasks.push(entry);
-            return {
-                stop: () => {
-                    if (!entry.stopped) {
-                        entry.stopped = true;
-                        // Fire callback so the engine counts it as completed
-                        callback(null, 'stopped');
-                    }
-                },
-            };
+        this._ensureWorkers();
+
+        if (!this._hasFreeWorker()) {
+            return this._enqueue({ task, callback, onProgress, stopped: false });
         }
 
         return this._dispatchToWorker(task, callback, onProgress);
     }
 
+    /**
+     * Parks a task until a worker frees up. The wait is bounded: a queued entry
+     * used to sit here indefinitely with no timer of its own (only dispatched
+     * tasks were timed), so a starved pool stalled callers past their own
+     * deadlines instead of failing fast.
+     */
+    private _enqueue(entry: QueueEntry): TaskHandle {
+        this.tasks.push(entry);
+
+        if (QUEUE_WAIT_TIMEOUT_MS > 0) {
+            entry.timer = setTimeout(() => {
+                if (entry.stopped) return;
+                entry.stopped = true;
+                this.tasks = this.tasks.filter((e) => e !== entry);
+                logger.error(
+                    { queued: this.tasks.length, workers: this.workers.length, active: this.activeTasks },
+                    'Worker queue wait timed out — failing task',
+                );
+                entry.callback(new Error('Worker queue wait timed out'), null);
+            }, QUEUE_WAIT_TIMEOUT_MS);
+        }
+
+        return {
+            stop: () => {
+                if (entry.stopped) return;
+                entry.stopped = true;
+                clearTimeout(entry.timer);
+                // Fire callback so the engine counts it as completed
+                entry.callback(null, 'stopped');
+            },
+        };
+    }
+
     private _dispatchToWorker(task: unknown, callback: TaskCallback, onProgress?: StreamMessageCallback): TaskHandle {
+        const worker = this._takeFreeWorker();
+        if (!worker) {
+            // Raced with a retirement between the free check and here.
+            return this._enqueue({ task, callback, onProgress, stopped: false });
+        }
+
         this.activeTasks++;
-        const worker = this.freeWorkers.pop()!;
-        worker[kTaskInfo] = new WorkerPoolTaskInfo(callback, onProgress);
-        worker.postMessage(task);
 
         // Task timeout — terminates the worker if it hangs without producing
         // ANY message (progress or final). Reset on every message received.
-        let timeout = setTimeout(onTimeout, WORKER_TASK_TIMEOUT_MS);
-        const self = this;
-        function onTimeout(): void {
+        let timeout: ReturnType<typeof setTimeout>;
+        let settled = false;
+
+        const onTimeout = (): void => {
             logger.warn({ threadId: worker.threadId }, 'Worker task timed out — terminating');
             if (worker[kTaskInfo]) {
                 worker[kTaskInfo].done(new Error('Worker task timed out'), null);
                 worker[kTaskInfo] = null;
-                self.activeTasks--;
+                this.activeTasks--;
             }
             void worker.terminate(); // exit handler will respawn
-        }
+        };
 
         const resetTimeout = (): void => {
             clearTimeout(timeout);
@@ -331,42 +417,65 @@ export default class WorkerPool extends EventEmitter {
                 timeout = setTimeout(onTimeout, WORKER_TASK_TIMEOUT_MS);
             }
         };
+
+        // Workers outlive their tasks now, so per-task listeners MUST be removed
+        // when the task settles or they accumulate for the life of the thread.
+        const cleanup = (): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            worker.removeListener('message', resetTimeout);
+            worker.removeListener('error', cleanup);
+        };
+
+        worker[kTaskInfo] = new WorkerPoolTaskInfo((err, result) => {
+            cleanup();
+            callback(err, result);
+        }, onProgress);
+
+        timeout = setTimeout(onTimeout, WORKER_TASK_TIMEOUT_MS);
         worker.on('message', resetTimeout);
-        worker.once('error', () => clearTimeout(timeout));
+        worker.once('error', cleanup);
+
+        worker.postMessage(task);
 
         return {
             stop: () => {
-                clearTimeout(timeout);
-                try { worker.postMessage({ type: 'stop' }); } catch { /* worker already closed */ }
+                try { worker.postMessage({ type: 'stop' }); } catch { /* worker already gone */ }
             },
         };
     }
 
     /**
-     * Returns true for non-final messages from a regular `runTask` worker
-     * that should NOT trigger task completion (e.g. periodic save progress).
+     * A worker message ends its task only when it carries the explicit
+     * `{ __taskDone: true, payload }` envelope that `api_processor`'s `postDone`
+     * produces. Everything else is intermediate.
+     *
+     * The pool used to INFER this from the message shape, treating anything that
+     * wasn't `{ type: 'saved' }` as terminal. That misread the per-page
+     * `{ type: 'results' }` messages the live and stream paths emit, completing a
+     * task while its worker was still producing — which is unrecoverable now that
+     * workers are reused for many tasks.
      */
-    private _isTaskProgressMessage(result: unknown): boolean {
-        if (result && typeof result === 'object') {
-            const msg = result as Record<string, unknown>;
-            return msg.type === 'saved';
-        }
-        return false;
+    private _isTerminal(result: unknown): boolean {
+        return !!result
+            && typeof result === 'object'
+            && (result as Record<string, unknown>)['__taskDone'] === true;
     }
 
     /**
-     * Determines whether a worker message signals task completion (final)
-     * vs. an intermediate streaming result.
+     * Returns a worker to the idle set after it finishes a task, and lets a
+     * queued task claim it. A worker whose `exit` has already fired is dropped
+     * instead — it can never serve another task.
      */
-    private _isStreamFinalMessage(result: unknown): boolean {
-        if (typeof result === 'string') return true; // 'completed successfully'
-        if (result && typeof result === 'object') {
-            const msg = result as Record<string, unknown>;
-            // Error messages or explicit done signals are final
-            if (msg.err !== undefined) return true;
-            if (msg.type === 'done') return true;
-        }
-        return false;
+    private _releaseWorker(worker: RespawnableWorker): void {
+        this.activeTasks--;
+        if (worker[kRetired]) return;
+        // Completing a task proves this thread is healthy, so it should not
+        // carry an earlier failure's respawn budget for the rest of its life.
+        worker[kRespawnCount] = 0;
+        this.freeWorkers.push(worker);
+        this.emit(kWorkerFreedEvent);
     }
 
     /**
@@ -379,17 +488,10 @@ export default class WorkerPool extends EventEmitter {
         onMessage: StreamMessageCallback,
         onComplete: TaskCallback,
     ): TaskHandle {
-        if (this.freeWorkers.length === 0) {
-            const entry: QueueEntry = { task, callback: onComplete, stopped: false };
-            this.tasks.push(entry);
-            return {
-                stop: () => {
-                    if (!entry.stopped) {
-                        entry.stopped = true;
-                        onComplete(null, 'stopped');
-                    }
-                },
-            };
+        this._ensureWorkers();
+
+        if (!this._hasFreeWorker()) {
+            return this._enqueue({ task, callback: onComplete, onMessage, stopped: false });
         }
 
         return this._dispatchStreamingToWorker(task, onMessage, onComplete);
@@ -400,8 +502,12 @@ export default class WorkerPool extends EventEmitter {
         onMessage: StreamMessageCallback,
         onComplete: TaskCallback,
     ): TaskHandle {
+        const worker = this._takeFreeWorker();
+        if (!worker) {
+            return this._enqueue({ task, callback: onComplete, onMessage, stopped: false });
+        }
+
         this.activeTasks++;
-        const worker = this.freeWorkers.pop()!;
         worker[kStreamInfo] = new StreamingTaskInfo(onMessage, onComplete);
         worker.postMessage(task);
 
@@ -463,7 +569,9 @@ export default class WorkerPool extends EventEmitter {
 
         // Drain remaining queued tasks with cancellation
         for (const entry of this.tasks) {
+            clearTimeout(entry.timer);
             if (!entry.stopped) {
+                entry.stopped = true;
                 entry.callback(new Error('WorkerPool closed'), null);
             }
         }
@@ -471,6 +579,7 @@ export default class WorkerPool extends EventEmitter {
 
         // Terminate all active workers
         for (const worker of this.workers) {
+            worker[kRetired] = true;
             if (worker[kStreamInfo]) {
                 worker[kStreamInfo].done(new Error('WorkerPool closed'), null);
                 worker[kStreamInfo] = null;

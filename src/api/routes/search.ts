@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { searchHandler } from '../controllers/search_controller.js';
 import { scrollHandler } from '../controllers/scroll_controller.js';
-import { streamHandler } from '../controllers/stream_controller.js';
 import { directSearchHandler } from '../controllers/direct_search_controller.js';
 import { listCategoriesHandler } from '../controllers/categories_controller.js';
 
@@ -26,18 +25,10 @@ router.get('/search', searchHandler);
 router.get('/search/scroll', scrollHandler);
 
 /**
- * GET /api/search/stream?q=<query>
- * SSE endpoint — streams results in real time as pages arrive.
- */
-router.get('/search/stream', streamHandler);
-
-/**
- * GET /api/search/direct?q=<query>&page=<page>&pageSize=<pageSize>
- * Publishes a search task to the consumer,
- * Consumes the results from the consumer and returns them to the client.
+ * GET /api/search/direct?q=<query>&searchId=<uuid>&page=<n>&pageSize=<n>&sources=<json>
+ * Publishes a search task to the consumer, consumes the results, and returns
+ * them grouped by source in each source's own mapped shape.
  */
 router.get('/search/direct', directSearchHandler);
-    
-
 
 export default router;

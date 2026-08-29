@@ -154,6 +154,28 @@ export interface BuildReevItemOptions {
     fetchedAt?: Date | undefined;
     /** Named quality weight profile. Defaults to the configured one. */
     profile?: string | undefined;
+    /**
+     * The item already arrives in its final shape (a custom plugin transformer
+     * produced it), so `itemInfo` is taken from the item verbatim rather than
+     * re-derived through the `schemaMapper`. Without this, running the mapper
+     * over transformer output silently discards every field the mapper doesn't
+     * name — e.g. the grouped `variants` map golly's transformer exists to build.
+     */
+    preserveItemShape?: boolean | undefined;
+}
+
+/**
+ * The item minus the pipeline's underscore-prefixed transport fields — those
+ * are lifted onto top-level document columns by {@link extractEntityFields} and
+ * must not leak into `itemInfo`.
+ */
+function withoutTransportFields(item: Record<string, unknown>): Record<string, unknown> {
+    const transport = new Set<string>(Object.values(PIPELINE_FIELDS));
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(item)) {
+        if (!transport.has(key)) out[key] = value;
+    }
+    return out;
 }
 
 /**
@@ -203,6 +225,9 @@ export function buildReevItem(
             schemaData['_aiContext'] = item._aiContext;
             enriched = true;
         }
+    } else if (opts.preserveItemShape) {
+        // A custom transformer already shaped this item — keep it verbatim.
+        schemaData = withoutTransportFields(item);
     } else {
         // No AI fields — build `itemInfo` from the endpoint's schemaMapper.
         schemaData = getSchemaData(item, schemaMapper);
@@ -366,6 +391,7 @@ export async function saveResponse(
     dbItemProps: DbItemProps,
     cacheInstance: PhraseCache,
     schemaMapper: SchemaMapperEntry[],
+    opts: BuildReevItemOptions = {},
 ): Promise<SaveResponseResult | undefined> {
     if (!Array.isArray(data.results) || data.results.length === 0) return undefined;
 
@@ -374,7 +400,7 @@ export async function saveResponse(
 
     // Build + score all documents up-front
     const { docs, consensusEntries } = buildReevDocuments(
-        data.results, dbItemProps, _idProps, schemaMapper,
+        data.results, dbItemProps, _idProps, schemaMapper, opts,
     );
 
     // Batch insert — ordered:false continues past duplicate key errors

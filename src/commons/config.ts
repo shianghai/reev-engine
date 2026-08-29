@@ -79,6 +79,12 @@ export const config = Object.freeze({
      *  Set high enough for cold ai_enriched enrichment to finish (and warm its
      *  caches) rather than being killed with its results discarded. */
     WORKER_TASK_TIMEOUT_MS: optionalInt('WORKER_TASK_TIMEOUT_MS', 45_000),
+    /** Max time (ms) a task may wait in a worker pool's queue before it is failed.
+     *  Unlike WORKER_TASK_TIMEOUT_MS this covers the time BEFORE a worker picks
+     *  the task up, so a starved pool surfaces as a prompt `search:error` rather
+     *  than stalling the caller past SEARCH_WAIT_MS. Kept well below it. 0 =
+     *  wait indefinitely (not recommended). */
+    QUEUE_WAIT_TIMEOUT_MS: optionalInt('QUEUE_WAIT_TIMEOUT_MS', 15_000),
     /** Maximum concurrent searches the engine will accept (0 = unlimited). */
     MAX_CONCURRENT_SEARCHES: optionalInt('MAX_CONCURRENT_SEARCHES', 10),
     /** Wall-clock cap (ms) on one run of the item pipeline, per page of results.

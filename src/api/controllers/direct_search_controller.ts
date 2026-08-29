@@ -6,7 +6,6 @@ import logger from '../../commons/utils/logger.js';
 import ConnectionManager from '../../commons/services/connection_manager.js';
 import { SearchPaginationCache } from '../../commons/services/search_pagination_cache.js';
 import type { SearchBusEvent } from '../../commons/services/search_event_bus.js';
-import { applyLiveConsensus } from '../../commons/quality/apply_consensus.js';
 
 /**
  * Maximum delay (ms) the controller waits for portion results before responding
@@ -15,20 +14,23 @@ import { applyLiveConsensus } from '../../commons/quality/apply_consensus.js';
 const SEARCH_WAIT_MS = config.SEARCH_WAIT_MS;
 
 /**
- * Normalises the `sources` query param into a list of plugin names. Accepts
- * repeated (`?sources=a&sources=b`) and comma-separated (`?sources=a,b`) forms.
- * An empty result means "search all sources".
+ * Projects one worker document down to the shape its source actually produced —
+ * the endpoint's `schemaMapper` output, or its custom transformer's output.
+ *
+ * Workers emit full persisted-document form (`id`, `quality`, `review`,
+ * `sourceUrl`, the knowledge-graph columns, …) because the live and persist
+ * paths share `buildReevDocuments`. None of that envelope belongs in this
+ * endpoint's response; the mapped fields live in `itemInfo`.
  */
-function parseSourcesParam(raw: unknown): string[] {
-    const parts = Array.isArray(raw) ? raw : [raw];
-    return parts
-        .flatMap((p) => (typeof p === 'string' ? p.split(',') : []))
-        .map((s) => s.trim())
-        .filter(Boolean);
+function toSourceShape(doc: Record<string, unknown>): Record<string, unknown> {
+    const itemInfo = doc['itemInfo'];
+    return itemInfo && typeof itemInfo === 'object' && !Array.isArray(itemInfo)
+        ? itemInfo as Record<string, unknown>
+        : doc;
 }
 
 /**
- * GET /api/search/direct?q=<query>&searchId=<uuid>&page=<n>&pageSize=<n>&sources=<a,b>
+ * GET /api/search/direct?q=<query>&searchId=<uuid>&page=<n>&pageSize=<n>&sources=["a","b"]
  *
  * Runs a live (non-persisted), searchId-scoped paginated search: the requested
  * `pageSize` is split across all sources, each source returns its portion from
@@ -37,6 +39,13 @@ function parseSourcesParam(raw: unknown): string[] {
  * The client MUST supply a stable `searchId` (UUID). Page 1 opens the session;
  * later pages advance every source's cursor and require the session to still
  * exist (unknown/expired ids are rejected).
+ *
+ * `results` is keyed by source (plugin id — the same values `sources` takes),
+ * and every requested source gets a key even when it returned nothing, so the
+ * response shape is stable. Each item carries ONLY the fields that source's
+ * `schemaMapper` (or its custom transformer) produced — sources return
+ * different field sets, which is exactly why they are grouped rather than
+ * flattened into one array.
  */
 export async function directSearchHandler(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
@@ -60,15 +69,35 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
             Math.max(1, parseInt(req.query['pageSize'] as string, 10) || DEFAULT_PAGE_SIZE),
         );
 
-        // Sources: empty = all. Frozen at page 1 so every page of a session
-        // searches the same sources, even if a later request omits the param.
-        let sources = parseSourcesParam(req.query['sources']);
+        // Sources: empty/omitted = all. Frozen at page 1 so every page of a
+        // session searches the same sources, even if a later request omits the
+        // param.
+        const rawSources = req.query['sources'] as string | undefined;
+        let sources: string[] = [];
+        if (rawSources !== undefined && rawSources !== '') {
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(rawSources);
+            } catch {
+                res.status(400).json({ error: 'Invalid sources value. Sources must be a JSON list of strings' });
+                return;
+            }
+            if (!Array.isArray(parsed) || parsed.some((s) => typeof s !== 'string')) {
+                res.status(400).json({ error: 'Invalid sources value. Sources must be a list of strings' });
+                return;
+            }
+            sources = parsed as string[];
+        }
 
         const cache = new SearchPaginationCache(ConnectionManager.getInstance().getRedisClient());
         const session = await cache.getSession(searchId);
         const fresh = !session;
         if (!fresh) {
-            if(session.sources && sources.length > 0 && JSON.stringify(session.sources) !== JSON.stringify(sources)) {
+            // Only a session that actually froze a source list can be "changed".
+            // A page-1 request that omitted `sources` stores `[]` (= all sources),
+            // and rejecting a later page for naming sources against that empty
+            // list was a false positive — the session's choice wins either way.
+            if(session.sources?.length && sources.length > 0 && JSON.stringify(session.sources) !== JSON.stringify(sources)) {
                 res.status(400).json({ error: 'Sources cannot be changed mid search. Please start a new search session.' });
                 return;
             }
@@ -81,7 +110,13 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
         // Aggregate every source's portion until the search completes (or the wait
         // elapses). Subscribe BEFORE publishing — the event bus is at-most-once, so
         // a subscriber bound after publish could miss results.
-        const results: Record<string, unknown>[] = [];
+        //
+        // Results are grouped by source id, seeded with the requested sources so a
+        // source that errored or returned nothing still shows up as an empty array.
+        // When `sources` is empty (= all), keys appear as sources report.
+        const groups = new Map<string, Record<string, unknown>[]>(
+            sources.map((source) => [source, []]),
+        );
         let hasMore = false;
         let resolveDone: () => void = () => {};
         const done = new Promise<void>((resolve) => { resolveDone = resolve; });
@@ -109,10 +144,21 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
                 }
                 case 'result':
                 case 'data': {
-                    const payload = (evt.payload ?? {}) as { items?: { data?: unknown[]; hasMore?: boolean } };
+                    const payload = (evt.payload ?? {}) as {
+                        source?: string;
+                        items?: { data?: unknown[]; hasMore?: boolean };
+                    };
                     const items = payload.items;
                     if (items && Array.isArray(items.data)) {
-                        results.push(...(items.data as Record<string, unknown>[]));
+                        // One event = one source-endpoint, so the payload's source
+                        // id is the group these items belong to.
+                        const source = payload.source ?? 'unknown';
+                        let group = groups.get(source);
+                        if (!group) {
+                            group = [];
+                            groups.set(source, group);
+                        }
+                        group.push(...(items.data as Record<string, unknown>[]));
                         if (items.hasMore) hasMore = true;
                     }
                     received++;
@@ -153,11 +199,13 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
             }
         }
 
-        // Every source has now reported, so cross-source agreement is knowable.
-        // Results arrive already scored, but each worker only saw its own
-        // endpoint — this is the first point where corroboration between them
-        // can be measured, so refine the affected scores before responding.
-        applyLiveConsensus(results);
+        // Project each source's documents down to the shape that source
+        // produced. No cross-source consensus pass runs here: it only revises
+        // `quality`/`trustScore`, neither of which survives this projection.
+        const results: Record<string, Record<string, unknown>[]> = {};
+        for (const [source, docs] of groups) {
+            results[source] = docs.map(toSourceShape);
+        }
 
         if (!res.headersSent) {
             res.json({ searchId, query, page, pageSize, results, hasMore });

@@ -109,6 +109,18 @@ export default class ReevEngine extends EventEmitter {
                 }
 
                 const searchId = searchIdOverride ?? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+                // Every page of a paginated session reuses one searchId, and all
+                // per-run state below is keyed on it. Starting a second run while
+                // one is in flight would silently clobber the first's handles and
+                // live buffer, and the first `search:complete` would be claimed by
+                // both. Reject instead — the caller gets a clear error rather than
+                // a request that quietly returns nothing.
+                if (this.activeSearches.has(searchId)) {
+                    reject(new Error(`Search already in progress for searchId ${searchId}`));
+                    return;
+                }
+
                 let totalTasks = 0;
                 let completedTasks = 0;
                 const errors: SearchErrorEvent[] = [];
@@ -149,7 +161,11 @@ export default class ReevEngine extends EventEmitter {
                                 baseUrl: api.baseUrl,
                                 query,
                                 _idProps: api._idProps,
-                                schemaMapper: api.schemaMapper,
+                                // The endpoint's OWN mapper. `api.schemaMapper` is the
+                                // plugin-wide flattened merge of every endpoint's mapper, so
+                                // using it would shape each result with its siblings' fields
+                                // (as nulls) too.
+                                schemaMapper: pluginEndpoint.schemaMapper ?? api.schemaMapper,
                                 trustScore: api.trustScore,
                                 pluginConfig,
                                 pluginEndpoint,
@@ -179,11 +195,15 @@ export default class ReevEngine extends EventEmitter {
                 // in-memory revision of the live results.
                 const anyPersisted = runnable.some((r) => r.task.persist !== false);
 
-                // Forwards `{ type: 'saved' }` progress messages from workers
-                // as `search:saved` engine events so consumers can react as
+                // Forwards intermediate worker messages. `{ type: 'saved' }`
+                // becomes a `search:saved` engine event so consumers can react as
                 // soon as data lands in the DB (no need to wait for endpoint
-                // pagination to complete). Also harvests the consensus
-                // fingerprints the worker attaches to each batch.
+                // pagination to complete); `{ type: 'results' }` is a page of live
+                // (non-persisted) items. Both carry consensus fingerprints.
+                //
+                // Live pages arrive here rather than in the task callback because
+                // an endpoint emits one per upstream page and only the terminal
+                // `__taskDone` envelope ends the task.
                 const onWorkerProgress = (
                     apiName: string,
                     endPointName: string,
@@ -199,12 +219,15 @@ export default class ReevEngine extends EventEmitter {
                             endPointName,
                             count: m.count,
                         } satisfies SearchSavedEvent);
+                    } else if (m.type === 'results' && Array.isArray(m.data)) {
+                        this.collectLive(searchId, m.data as Record<string, unknown>[], m.consensus);
                     }
                 };
 
                 const onTaskComplete = (
                     endPointName: string,
                     apiName: string,
+                    source: string,
                     err: Error | null,
                     result: unknown,
                 ) => {
@@ -224,6 +247,7 @@ export default class ReevEngine extends EventEmitter {
                             searchId,
                             endPointName,
                             apiName,
+                            source,
                             result,
                         } satisfies SearchResultEvent);
                     }
@@ -263,16 +287,17 @@ export default class ReevEngine extends EventEmitter {
                     const handle = entry.pool.runTask(
                         entry.task,
                         (err, result) => {
-                            // Collect live results from persist:false plugins
+                            // Collect live results from persist:false plugins. The
+                            // paginated path reports its single page here, as the
+                            // terminal message; multi-page live endpoints report
+                            // theirs via onWorkerProgress instead.
                             if (entry.task.persist === false && result && typeof result === 'object') {
                                 const msg = result as Record<string, unknown>;
                                 if (msg.type === 'results' && Array.isArray(msg.data)) {
-                                    const live = this.liveResults.get(searchId);
-                                    if (live) live.push(...(msg.data as Record<string, unknown>[]));
-                                    this.collectConsensus(searchId, msg.consensus);
+                                    this.collectLive(searchId, msg.data as Record<string, unknown>[], msg.consensus);
                                 }
                             }
-                            onTaskComplete(entry.endPointName, entry.apiName, err, result);
+                            onTaskComplete(entry.endPointName, entry.apiName, entry.task.categoryName, err, result);
                         },
                         (msg) => onWorkerProgress(entry.apiName, entry.endPointName, msg),
                     );
@@ -298,6 +323,13 @@ export default class ReevEngine extends EventEmitter {
     }
 
     // ─── Consensus ───────────────────────────────────────────────────────────
+
+    /** Buffers a batch of live (non-persisted) items and its consensus fingerprints. */
+    private collectLive(searchId: string, docs: Record<string, unknown>[], consensus: unknown): void {
+        const live = this.liveResults.get(searchId);
+        if (live) live.push(...docs);
+        this.collectConsensus(searchId, consensus);
+    }
 
     /** Harvests the consensus fingerprints a worker attaches to a results batch. */
     private collectConsensus(searchId: string, raw: unknown): void {
@@ -384,7 +416,7 @@ export default class ReevEngine extends EventEmitter {
                 this.consensus.open(searchId);
                 this.emit('search:started', { searchId, query, totalTasks } satisfies SearchStartedEvent);
 
-                const onStreamMessage = (endPointName: string, apiName: string, data: unknown) => {
+                const onStreamMessage = (endPointName: string, apiName: string, source: string, data: unknown) => {
                     if (data && typeof data === 'object') {
                         const msg = data as Record<string, unknown>;
                         if (msg.type === 'results' && Array.isArray(msg.data)) {
@@ -393,6 +425,7 @@ export default class ReevEngine extends EventEmitter {
                                 searchId,
                                 apiName,
                                 endPointName,
+                                source,
                                 items: msg.data as Record<string, unknown>[],
                             } satisfies SearchDataEvent);
                         }
@@ -402,6 +435,7 @@ export default class ReevEngine extends EventEmitter {
                 const onTaskComplete = (
                     endPointName: string,
                     apiName: string,
+                    source: string,
                     err: Error | null,
                     result: unknown,
                 ) => {
@@ -421,6 +455,7 @@ export default class ReevEngine extends EventEmitter {
                             searchId,
                             endPointName,
                             apiName,
+                            source,
                             result,
                         } satisfies SearchResultEvent);
                     }
@@ -476,7 +511,9 @@ export default class ReevEngine extends EventEmitter {
                                 baseUrl: api.baseUrl,
                                 query,
                                 _idProps: api._idProps,
-                                schemaMapper: api.schemaMapper,
+                                // See the note in search(): the endpoint's own mapper, not the
+                                // plugin-wide flattened merge.
+                                schemaMapper: pluginEndpoint.schemaMapper ?? api.schemaMapper,
                                 trustScore: api.trustScore,
                                 pluginConfig,
                                 pluginEndpoint,
@@ -486,8 +523,8 @@ export default class ReevEngine extends EventEmitter {
 
                             const handle = pool.runStreamingTask(
                                 task,
-                                (data) => onStreamMessage(endPoint.name, api.name, data),
-                                (err, result) => onTaskComplete(endPoint.name, api.name, err, result),
+                                (data) => onStreamMessage(endPoint.name, api.name, pluginName, data),
+                                (err, result) => onTaskComplete(endPoint.name, api.name, pluginName, err, result),
                             );
 
                             handles.push(handle);

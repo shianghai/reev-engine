@@ -12,6 +12,7 @@ import type {
 import type { SearchTaskMessage } from '../api/publisher/search_publisher.js';
 import { config } from '../commons/config.js';
 import logger from '../commons/utils/logger.js';
+import { randomUUID } from 'node:crypto';
 
 /**
  * Wires the RabbitMQ search queue to the local ReevEngine instance.
@@ -27,9 +28,18 @@ import logger from '../commons/utils/logger.js';
 export class SearchConsumer {
     /** Count of successful parsed results seen per in-flight searchId. */
     private readonly successCounts = new Map<string, number>();
-    /** Per-search "resolve handler promise + clean up listeners" callback.
-     *  Presence of an entry means the search is still un-ACKed. */
+    /**
+     * Per-MESSAGE "resolve handler promise + clean up listeners" callback.
+     * Presence of an entry means that message is still un-ACKed.
+     *
+     * Keyed per message rather than per searchId: every page of a paginated
+     * session reuses one searchId, so keying on it let a later page overwrite an
+     * earlier page's entry — and the overwritten message was then never ACKed,
+     * permanently consuming one of RABBITMQ_PREFETCH delivery slots.
+     */
     private readonly ackHandlers = new Map<string, () => void>();
+    /** searchId → the message ids currently in flight for it. */
+    private readonly messagesBySearch = new Map<string, Set<string>>();
 
     constructor(
         private readonly engine: ReevEngine,
@@ -60,11 +70,10 @@ export class SearchConsumer {
         });
 
         this.engine.on('search:data', (evt: SearchDataEvent) => {
-            console.log('search:data event', evt);
             void this.bus.publish({
                 type: 'data',
                 searchId: evt.searchId,
-                payload: { apiName: evt.apiName, endPointName: evt.endPointName, items: evt.items },
+                payload: { apiName: evt.apiName, endPointName: evt.endPointName, source: evt.source, items: evt.items },
             });
             // Streamed page (persist:false). NOTE: a stream:true && persist:true
             // plugin emits both `saved` and `data` per page, so it counts twice
@@ -76,7 +85,7 @@ export class SearchConsumer {
             void this.bus.publish({
                 type: 'result',
                 searchId: evt.searchId,
-                payload: { apiName: evt.apiName, endPointName: evt.endPointName, items: evt.result },
+                payload: { apiName: evt.apiName, endPointName: evt.endPointName, source: evt.source, items: evt.result },
             });
         });
 
@@ -147,14 +156,24 @@ export class SearchConsumer {
         const { searchId, query, stream, persist, paginate, pageSize, page, fresh, sources } = msg;
         logger.info({ searchId, query, stream, persist, paginate, pageSize, page, fresh, sources }, 'SearchConsumer: dispatching task');
 
+        // Identifies THIS delivery. Two pages of one session share a searchId but
+        // are separate messages, each needing its own ACK.
+        const messageId = randomUUID();
+
         return new Promise<void>((resolve) => {
-            // Shared teardown: stop listening for completion, forget the search,
+            // Shared teardown: stop listening for completion, forget the message,
             // then resolve (which ACKs the RabbitMQ message). Idempotent.
             const settle = (): void => {
-                if (!this.ackHandlers.has(searchId)) return;
+                if (!this.ackHandlers.has(messageId)) return;
                 this.engine.removeListener('search:complete', onComplete);
-                this.ackHandlers.delete(searchId);
-                this.successCounts.delete(searchId);
+                this.ackHandlers.delete(messageId);
+
+                const siblings = this.messagesBySearch.get(searchId);
+                siblings?.delete(messageId);
+                if (siblings && siblings.size === 0) {
+                    this.messagesBySearch.delete(searchId);
+                    this.successCounts.delete(searchId);
+                }
                 resolve();
             };
 
@@ -165,7 +184,13 @@ export class SearchConsumer {
             this.engine.on('search:complete', onComplete);
 
             // Allow `recordSuccess` to ACK early once the success limit is hit.
-            this.ackHandlers.set(searchId, settle);
+            this.ackHandlers.set(messageId, settle);
+            let siblings = this.messagesBySearch.get(searchId);
+            if (!siblings) {
+                siblings = new Set<string>();
+                this.messagesBySearch.set(searchId, siblings);
+            }
+            siblings.add(messageId);
 
             const searchOpts: Parameters<typeof this.engine.search>[2] = { persist };
             if (sources && sources.length > 0) searchOpts.sources = sources;
@@ -219,8 +244,8 @@ export class SearchConsumer {
         const limit = config.SEARCH_SUCCESS_ACK_LIMIT;
         if (limit <= 0) return; // feature disabled
 
-        const ack = this.ackHandlers.get(searchId);
-        if (!ack) return; // already ACKed/completed — ignore late events
+        const messageIds = this.messagesBySearch.get(searchId);
+        if (!messageIds || messageIds.size === 0) return; // already ACKed — ignore late events
 
         const next = (this.successCounts.get(searchId) ?? 0) + 1;
         this.successCounts.set(searchId, next);
@@ -234,6 +259,10 @@ export class SearchConsumer {
             searchId,
             payload: { query: '', totalTasks: next, errorCount: 0 },
         });
-        ack(); // resolves the handler promise → RabbitMQ ACK + map cleanup
+        // Resolve every in-flight message for this searchId → RabbitMQ ACK +
+        // map cleanup. Copy first: each settle() mutates the set.
+        for (const messageId of [...messageIds]) {
+            this.ackHandlers.get(messageId)?.();
+        }
     }
 }
