@@ -352,6 +352,28 @@ The full request URL is built as:
 <baseUrl><path>?<searchParam>=<query>&<pagination.param>=<page>&<...params>&<auth params>
 ```
 
+### Detail endpoint (entity refresh)
+
+An optional `detail` block tells the entity refresher how to re-fetch ONE stored record without re-running a search
+(see [design 0005](docs/design/0005-entity-refresher.md)). It reuses the plugin's auth, lookups, `fieldTransforms`
+and `transformer`, so the response comes back in the same shape as a search hit.
+
+```yaml
+endpoints:
+  - name: searchMovie
+    path: /search/movie
+    detail:
+      path: /movie/{id}            # required; "{id}" is replaced with the resolved id
+      idFrom: url                  # required; dot path on the stored entity (e.g. itemInfo.id)
+      idPattern: '(\d+)$'          # optional; regex, capture group 1 is the id
+      params: { language: en-US }  # optional extra query params
+      responsePath: data           # optional; where the record sits in the body (default: whole body)
+```
+
+A `404`/`410` marks the entity `status: unknown`; other failures back off exponentially (5 min doubling, capped at 7 days).
+Without a `detail` block, `ai_enriched` sources are recrawled and everything else falls back to re-running the entity's
+search phrase. `itemInfo` is merged key by key on refresh, so a sparser detail response never blanks stored fields.
+
 ### Categories & Subcategories
 
 `category` must be a schema registry key (§7) or `inferenced`, which defers

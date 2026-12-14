@@ -9,10 +9,12 @@ import type {
     SearchCompleteEvent,
     SearchResultEvent,
 } from '../commons/types/engine.js';
-import type { SearchTaskMessage } from '../api/publisher/search_publisher.js';
+import type { SearchTaskMessage, SearchQueueMessage } from '../api/publisher/search_publisher.js';
+import { isStopMessage } from '../api/publisher/search_publisher.js';
 import { config } from '../commons/config.js';
 import logger from '../commons/utils/logger.js';
 import { randomUUID } from 'node:crypto';
+import { queueWaitMs } from '../commons/utils/spans.js';
 
 /**
  * Wires the RabbitMQ search queue to the local ReevEngine instance.
@@ -109,6 +111,7 @@ export class SearchConsumer {
                     query: evt.query,
                     totalTasks: evt.totalTasks,
                     errorCount: evt.errors.length,
+                    truncated: evt.truncated === true,
                 },
             });
         });
@@ -122,9 +125,19 @@ export class SearchConsumer {
             logger.warn({ queue: config.RABBITMQ_SEARCH_QUEUE, purged }, 'SearchConsumer: cleared stale queued messages on startup');
         }
 
-        await this.rabbit.consumeJson<SearchTaskMessage>(
+        await this.rabbit.consumeJson<SearchQueueMessage>(
             config.RABBITMQ_SEARCH_QUEUE,
-            (msg) => this.handleSearchTask(msg),
+            (msg) => {
+                // A stop control asks the engine to abandon an in-flight search
+                // whose caller has already been answered. ACK immediately — it
+                // carries no work of its own.
+                if (isStopMessage(msg)) {
+                    logger.debug({ searchId: msg.searchId }, 'SearchConsumer: stop requested');
+                    this.engine.stopSearch(msg.searchId);
+                    return Promise.resolve();
+                }
+                return this.handleSearchTask(msg);
+            },
         );
 
         logger.info({ queue: config.RABBITMQ_SEARCH_QUEUE }, 'SearchConsumer: listening for tasks');
@@ -154,7 +167,13 @@ export class SearchConsumer {
 
     private handleSearchTask(msg: SearchTaskMessage): Promise<void> {
         const { searchId, query, stream, persist, paginate, pageSize, page, fresh, sources } = msg;
-        logger.info({ searchId, query, stream, persist, paginate, pageSize, page, fresh, sources }, 'SearchConsumer: dispatching task');
+        // How long the task sat in the queue. `publishedAt` has been written by
+        // the publisher since day one and never read by anything until now.
+        const queueWait = queueWaitMs(msg.publishedAt);
+        logger.info(
+            { searchId, query, stream, persist, paginate, pageSize, page, fresh, sources, queueWaitMs: queueWait },
+            'SearchConsumer: dispatching task',
+        );
 
         // Identifies THIS delivery. Two pages of one session share a searchId but
         // are separate messages, each needing its own ACK.
@@ -194,6 +213,12 @@ export class SearchConsumer {
 
             const searchOpts: Parameters<typeof this.engine.search>[2] = { persist };
             if (sources && sources.length > 0) searchOpts.sources = sources;
+            // `shallow` fetches one page per source — what an interactive search
+            // actually needs. `full` keeps the exhaustive crawl for background
+            // and admin runs.
+            if (msg.depth === 'shallow') searchOpts.maxPages = 1;
+            if (typeof msg.targetCount === 'number' && msg.targetCount > 0) searchOpts.targetCount = msg.targetCount;
+            if (msg.refresh === true) searchOpts.refresh = true;
             if (paginate) {
                 searchOpts.pagination = { pageSize: pageSize ?? 0, page: page ?? 1, fresh: fresh === true };
             }
@@ -257,7 +282,7 @@ export class SearchConsumer {
         void this.bus.publish({
             type: 'complete',
             searchId,
-            payload: { query: '', totalTasks: next, errorCount: 0 },
+            payload: { query: '', totalTasks: next, errorCount: 0, truncated: true },
         });
         // Resolve every in-flight message for this searchId → RabbitMQ ACK +
         // map cleanup. Copy first: each settle() mutates the set.

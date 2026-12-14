@@ -20,7 +20,7 @@
 import 'dotenv/config';
 import mongoose from 'mongoose';
 import { config } from '../src/commons/config.js';
-import ReevItemSchema from '../src/commons/schemas/reev_item_schema.js';
+import EntitySchema from '../src/commons/schemas/entity_schema.js';
 import { computeQuality, toLegacyTrustScore } from '../src/commons/quality/compute_quality.js';
 import { resolveSourceProfile } from '../src/commons/quality/tier_defaults.js';
 import { computeRecordSignals } from '../src/commons/quality/signals.js';
@@ -72,9 +72,9 @@ function sourceProfileOf(doc: LegacyDoc) {
 
 async function main(): Promise<void> {
     await mongoose.connect(config.MONGODB_URI, { maxPoolSize: 5 });
-    const model = mongoose.models['reevitems']
-        ? mongoose.model('reevitems')
-        : mongoose.model('reevitems', ReevItemSchema);
+    const model = mongoose.models[ENTITY_MODEL]
+        ? mongoose.model(ENTITY_MODEL)
+        : mongoose.model(ENTITY_MODEL, EntitySchema);
 
     // Loosely typed on purpose: this script reads pre-migration documents whose
     // shape predates the current schema, so the model's inferred doc type would

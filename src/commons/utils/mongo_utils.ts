@@ -13,7 +13,11 @@ import { computeQuality, toLegacyTrustScore } from '../quality/compute_quality.j
 import { resolveSourceProfile } from '../quality/tier_defaults.js';
 import { computeRecordSignals } from '../quality/signals.js';
 import { ageHoursSince } from '../quality/scorers/timeliness.js';
-import { comparableFields, type ConsensusEntry } from '../quality/consensus.js';
+import { comparableFields, normaliseKey, type ConsensusEntry } from '../quality/consensus.js';
+import { resolveIdentityKeys } from '../entity/identity.js';
+import { persistBatch, type PersistMode } from '../entity/entity_repository.js';
+import { archiveRawResults } from '../entity/raw_archive.js';
+import { ENTITY_MODEL } from '../constants.js';
 import type { QualityScores, ReviewInfo } from '../quality/types.js';
 import { config } from '../config.js';
 
@@ -59,8 +63,16 @@ interface BuildReevItemResult {
     confidence?: number | undefined;
     status: EntityStatus;
     canonicalName: string | null;
+    /** `normaliseKey(canonicalName)` — what identity matching groups on. */
+    canonicalKey?: string | undefined;
+    /** 0–1 trust in `canonicalName`; gates promotion on a later sighting. */
+    canonicalNameConfidence?: number | undefined;
     aliases: string[];
     relationships: Relationship[];
+    // ── Core entity fields ──
+    description?: string | undefined;
+    imageUrl?: string | undefined;
+    url?: string | undefined;
 }
 
 /** Trimmed non-empty string, else undefined. */
@@ -83,17 +95,28 @@ function cleanStr(value: unknown): string | undefined {
 function extractEntityFields(
     item: Record<string, unknown>,
     schemaData: Record<string, unknown>,
-): Pick<BuildReevItemResult, 'name' | 'subcategory' | 'confidence' | 'status' | 'canonicalName' | 'aliases' | 'relationships'> {
+): Pick<BuildReevItemResult,
+    'name' | 'subcategory' | 'confidence' | 'status' | 'canonicalName' | 'canonicalKey'
+    | 'canonicalNameConfidence' | 'aliases' | 'relationships' | 'description' | 'imageUrl' | 'url'> {
     const status = item[PIPELINE_FIELDS.status];
     const confidence = item[PIPELINE_FIELDS.confidence];
+    const canonicalConfidence = item[PIPELINE_FIELDS.canonicalConfidence];
     return {
         name: cleanStr(item[PIPELINE_FIELDS.name]) ?? cleanStr(schemaData['name']),
         subcategory: cleanStr(item[PIPELINE_FIELDS.subcategory]),
         confidence: typeof confidence === 'number' ? confidence : undefined,
         status: (status === 'needs_review' || status === 'unknown' || status === 'ok') ? status : 'ok',
         canonicalName: cleanStr(item[PIPELINE_FIELDS.canonicalName]) ?? null,
+        canonicalKey: cleanStr(item[PIPELINE_FIELDS.canonicalKey]),
+        canonicalNameConfidence: typeof canonicalConfidence === 'number' ? canonicalConfidence : undefined,
         aliases: Array.isArray(item[PIPELINE_FIELDS.aliases]) ? (item[PIPELINE_FIELDS.aliases] as string[]) : [],
         relationships: Array.isArray(item[PIPELINE_FIELDS.relationships]) ? (item[PIPELINE_FIELDS.relationships] as Relationship[]) : [],
+        // The four core fields are resolved by `core_fields_stage`; the
+        // schemaData fallbacks cover a document built without the pipeline
+        // (the admin save path, and the migration backfill).
+        description: cleanStr(item[PIPELINE_FIELDS.description]) ?? cleanStr(schemaData['description']),
+        imageUrl: cleanStr(item[PIPELINE_FIELDS.imageUrl]) ?? cleanStr(schemaData['image_url']),
+        url: cleanStr(item[PIPELINE_FIELDS.url]) ?? cleanStr(schemaData['url']) ?? cleanStr(schemaData['link']),
     };
 }
 
@@ -104,6 +127,31 @@ function extractEntityFields(
  * Strips fields not defined in the schema to prevent polluting the database.
  * Returns the original data as-is if the category has no registered schema.
  */
+/**
+ * Allowed field names per category, memoised.
+ *
+ * A schema's paths never change at runtime, but this Set was rebuilt from
+ * scratch for every item of every page.
+ */
+const schemaPathCache = new Map<string, Set<string>>();
+
+function allowedSchemaPaths(category: string, schema: { paths: Record<string, unknown> }): Set<string> {
+    const cached = schemaPathCache.get(category);
+    if (cached) return cached;
+
+    const paths = new Set(
+        Object.keys(schema.paths).filter(k => k !== '_id' && k !== '__v'),
+    );
+    // Also include top-level keys for nested paths (e.g. 'location.lat' → 'location')
+    for (const path of [...paths]) {
+        const dot = path.indexOf('.');
+        if (dot !== -1) paths.add(path.slice(0, dot));
+    }
+
+    schemaPathCache.set(category, paths);
+    return paths;
+}
+
 function validateExtractedData(
     data: Record<string, unknown>,
     category: string,
@@ -111,15 +159,7 @@ function validateExtractedData(
     const entry = schemaRegistry[category as CategoryKey];
     if (!entry) return data;
 
-    const schemaPaths = new Set(
-        Object.keys(entry.schema.paths).filter(k => k !== '_id' && k !== '__v'),
-    );
-
-    // Also include top-level keys for nested paths (e.g. 'location.lat' → 'location')
-    for (const path of schemaPaths) {
-        const dot = path.indexOf('.');
-        if (dot !== -1) schemaPaths.add(path.slice(0, dot));
-    }
+    const schemaPaths = allowedSchemaPaths(category, entry.schema as { paths: Record<string, unknown> });
 
     const validated: Record<string, unknown> = {};
     let stripped = 0;
@@ -162,6 +202,8 @@ export interface BuildReevItemOptions {
      * name — e.g. the grouped `variants` map golly's transformer exists to build.
      */
     preserveItemShape?: boolean | undefined;
+    /** Search that produced these items, recorded on the raw archive record. */
+    searchId?: string | undefined;
 }
 
 /**
@@ -169,8 +211,11 @@ export interface BuildReevItemOptions {
  * are lifted onto top-level document columns by {@link extractEntityFields} and
  * must not leak into `itemInfo`.
  */
+/** Constant, so it is built once rather than per item. */
+const TRANSPORT_FIELDS = new Set<string>(Object.values(PIPELINE_FIELDS));
+
 function withoutTransportFields(item: Record<string, unknown>): Record<string, unknown> {
-    const transport = new Set<string>(Object.values(PIPELINE_FIELDS));
+    const transport = TRANSPORT_FIELDS;
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(item)) {
         if (!transport.has(key)) out[key] = value;
@@ -329,14 +374,32 @@ export function buildReevDocuments(
             fetchedAt: built.fetchedAt,
             itemInfo: { ...built.schemaData },
             schema: built.schemaData ? Object.keys(built.schemaData) : [],
+            // ── Core entity fields ──
+            description: built.description,
+            imageUrl: built.imageUrl,
+            url: built.url,
+            // Normalised phrase, matched with exact equality by the read path.
+            searchPhraseKey: normaliseKey(dbItemProps.searchPhrase ?? ''),
             // ── Entity / knowledge-graph fields ──
             name: built.name,
             subcategory: built.subcategory,
             confidence: built.confidence,
             status: built.status,
             canonicalName: built.canonicalName,
+            canonicalKey: built.canonicalKey,
+            canonicalNameConfidence: built.canonicalNameConfidence,
             aliases: built.aliases,
             relationships: built.relationships,
+            // Resolved here rather than at write time so the live/direct path
+            // and the admin preview carry them too — a caller can tell that two
+            // results are the same entity without persisting anything.
+            identityKeys: resolveIdentityKeys({
+                itemInfo: built.schemaData,
+                url: built.url,
+                category: built.category,
+                canonicalKey: built.canonicalKey,
+                sourceName: dbItemProps.sourceName,
+            }),
         });
 
         // Only records with a usable display name can be grouped for consensus.
@@ -364,15 +427,13 @@ async function updateCache(
     currentPage: number,
     totalPages: number,
 ): Promise<void> {
-    const cache = await cacheInstance.getCache(sourceEndpoint);
-    if (cache) {
-        cache.cachedPhrases.set(searchPhrase, {
-            lastPageQueried: currentPage,
-            lastQueryDate: Date.now(),
-            totalPages,
-        });
-        await cacheInstance.saveCache(cache);
-    }
+    // A single small SET. This used to be a read-modify-write of a blob holding
+    // every phrase ever searched on this endpoint — on every saved page.
+    await cacheInstance.setPhrase(sourceEndpoint, searchPhrase, {
+        lastPageQueried: currentPage,
+        lastQueryDate: Date.now(),
+        totalPages,
+    });
 }
 
 // ─── saveResponse ────────────────────────────────────────────────────────────
@@ -391,43 +452,69 @@ export async function saveResponse(
     dbItemProps: DbItemProps,
     cacheInstance: PhraseCache,
     schemaMapper: SchemaMapperEntry[],
-    opts: BuildReevItemOptions = {},
+    opts: BuildReevItemOptions & { persistMode?: PersistMode } = {},
 ): Promise<SaveResponseResult | undefined> {
     if (!Array.isArray(data.results) || data.results.length === 0) return undefined;
 
-    if (!mongoose.models['reevitems']) mongoose.model('reevitems', schema);
-    const model = mongoose.model<any>('reevitems');
+    if (!mongoose.models[ENTITY_MODEL]) mongoose.model(ENTITY_MODEL, schema);
+    const model = mongoose.model<any>(ENTITY_MODEL);
 
     // Build + score all documents up-front
     const { docs, consensusEntries } = buildReevDocuments(
         data.results, dbItemProps, _idProps, schemaMapper, opts,
     );
 
-    // Batch insert — ordered:false continues past duplicate key errors
-    let savedCount = 0;
-    try {
-        const inserted = await model.insertMany(docs, { ordered: false });
-        savedCount = inserted.length;
-    } catch (err: unknown) {
-        // MongoBulkWriteError: some docs may have been inserted despite duplicates
-        const bulkErr = err as { insertedDocs?: unknown[] };
-        if (Array.isArray(bulkErr.insertedDocs)) {
-            savedCount = bulkErr.insertedDocs.length;
-        } else {
-            logger.error({ err }, 'Error in batch save');
-            throw err;
-        }
+    // Dedupe on write: a re-sighting of a known entity updates NAMES ONLY.
+    // This replaces `insertMany(ordered:false)`, which could only ever
+    // de-duplicate on an exact `id` match and swallowed the rest as duplicate-key
+    // errors — so a retitled page inflated the collection instead of merging.
+    const { inserted, matched, resolvedIds } = await persistBatch(model, docs as never, { mode: opts.persistMode ?? 'sighting' });
+    const savedCount = inserted;
+
+    if (matched > 0) {
+        logger.debug(
+            { matched, inserted, endpoint: dbItemProps.sourceEndpoint },
+            'saveResponse: re-sightings merged into existing entities',
+        );
     }
 
-    // Update cache if any new items were persisted
+    // Archive the verbatim upstream page. Fire-and-forget: it must not sit
+    // between the entity write and the `saved` event the API is waiting on.
+    // `rawHash` is unique, so a replayed page updates in place.
+    if (config.RAW_ARCHIVE_ENABLED && Array.isArray(data.rawResults) && data.rawResults.length > 0) {
+        const rawResults = data.rawResults;
+        void archiveRawResults(
+            rawResults.map((raw, i) => ({
+                raw,
+                entityId: resolvedIds[i],
+                resolution: resolvedIds[i] ? (i < inserted ? 'new' : 'matched') : 'pending',
+            })),
+            {
+                searchId: opts.searchId,
+                searchPhrase: dbItemProps.searchPhrase,
+                sourceName: dbItemProps.sourceName,
+                sourceUrl: dbItemProps.sourceUrl,
+                sourceEndpoint: dbItemProps.sourceEndpoint,
+                page: data.currentPage,
+                category: dbItemProps.category,
+            },
+        );
+    }
+
+    // Update the phrase cache if anything new was persisted. Deliberately not
+    // awaited: it is a Redis round-trip sitting between the write and the
+    // `saved` event the API is blocked on, and a lost cache update only costs a
+    // re-fetch of a page we already have.
     if (savedCount > 0) {
-        await updateCache(
+        void updateCache(
             cacheInstance,
             dbItemProps.sourceEndpoint,
             dbItemProps.searchPhrase,
             data.currentPage,
             data.totalPages,
-        );
+        ).catch((err: unknown) => {
+            logger.warn({ err, endpoint: dbItemProps.sourceEndpoint }, 'Phrase cache update failed');
+        });
     }
 
     return { current_page: data.currentPage, total_pages: data.totalPages, consensusEntries };
@@ -435,46 +522,29 @@ export async function saveResponse(
 
 // ─── getPhraseCache ──────────────────────────────────────────────────────────
 
+/**
+ * Resolves where an endpoint should resume for a phrase, seeding a fresh entry
+ * on first sight.
+ *
+ * Returns the phrase's own record rather than the whole endpoint blob: the cache
+ * is now one key per (endpoint, phrase), so there is no blob to return.
+ */
 export async function getPhraseCache(
     cacheInstance: PhraseCache,
     endPointName: string,
-    apiName: string,
+    _apiName: string,
     searchPhrase: string,
-): Promise<import('../types/engine.js').PhraseEndpointCache | null> {
-    let resultCache: import('../types/engine.js').PhraseEndpointCache | null = null;
+): Promise<CachedPhrase | null> {
+    const existing = await cacheInstance.getPhrase(endPointName, searchPhrase);
+    if (existing) return existing;
 
-    const cache = await cacheInstance.getCache(endPointName);
-
-    if (cache !== null) {
-        const cachedPhrase = cache.cachedPhrases.get(searchPhrase);
-        if (cachedPhrase !== undefined) {
-            resultCache = cache;
-        } else {
-            cache.cachedPhrases.set(searchPhrase, {
-                lastPageQueried: 0,
-                totalPages: 1,
-                lastQueryDate: Date.now(),
-            });
-            const savedCache = await cacheInstance.saveCache(cache);
-            resultCache = savedCache;
-        }
-    } else {
-        const newCache: import('../types/engine.js').PhraseEndpointCache = {
-            endPointId: endPointName,
-            apiName,
-            cachedPhrases: new Map<string, CachedPhrase>([
-                [searchPhrase, {
-                    totalPages: 1,
-                    lastPageQueried: 0,
-                    lastQueryDate: new Date(),
-                }],
-            ]),
-        };
-        const saved = await cacheInstance.saveCache(newCache);
-        resultCache = saved;
-    }
-
-    return resultCache;
+    const seeded: CachedPhrase = {
+        lastPageQueried: 0,
+        totalPages: 1,
+        lastQueryDate: Date.now(),
+    };
+    await cacheInstance.setPhrase(endPointName, searchPhrase, seeded);
+    return seeded;
 }
 
 // ─── constructId ─────────────────────────────────────────────────────────────

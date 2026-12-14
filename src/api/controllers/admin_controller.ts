@@ -10,6 +10,7 @@
  * now run inside the main API so the portal is served by a single process.
  */
 import type { Request, Response, NextFunction } from 'express';
+import { randomUUID } from 'node:crypto';
 import { parse as parseYaml } from 'yaml';
 
 import { config } from '../../commons/config.js';
@@ -28,7 +29,7 @@ import {
     INFERENCED_CATEGORY,
     INFERENCED_FALLBACK_CATEGORY,
 } from '../../commons/plugins/manifest_validator.js';
-import { waitForFirstSave } from './search_controller.js';
+import { waitForPage } from './search_controller.js';
 import * as items from '../admin/items.js';
 import * as plugins from '../admin/plugins.js';
 import * as env from '../admin/env.js';
@@ -233,6 +234,16 @@ interface SearchResult {
     quality?: QualityScores | undefined;
     review?: ReviewInfo | undefined;
     itemInfo: Record<string, unknown>;
+    // ── Core entity fields ──
+    // With these the portal renders a result card from the columns alone, with
+    // no per-source knowledge of which mapper key held the summary or image.
+    name?: string | undefined;
+    description?: string | undefined;
+    imageUrl?: string | undefined;
+    url?: string | undefined;
+    canonicalName?: string | null | undefined;
+    /** Derived review flag — `needs_review` surfaces a low-confidence name. */
+    status?: string | undefined;
 }
 
 interface SearchOutcome {
@@ -257,6 +268,12 @@ function toSearchResult(item: ReevItem): SearchResult {
         quality: item.quality,
         review: item.review,
         itemInfo: item.itemInfo,
+        name: item.name,
+        description: (item as { description?: string }).description,
+        imageUrl: (item as { imageUrl?: string }).imageUrl,
+        url: (item as { url?: string }).url,
+        canonicalName: item.canonicalName,
+        status: item.status,
     };
 }
 
@@ -308,8 +325,19 @@ async function engineSearch(
     const { dbService, searchPublisher, eventBus } = ctx;
 
     if (page <= 1) {
-        const { searchId } = searchPublisher.publish(query);
-        await waitForFirstSave(eventBus, searchId, ADMIN_SEARCH_WAIT_MS);
+        // Bind the bus channel BEFORE publishing — at-most-once delivery means a
+        // fast consumer's `saved` lands in a void otherwise, and this handler
+        // then eats the whole ADMIN_SEARCH_WAIT_MS. Same bug `collectLiveResults`
+        // below already documents and avoids.
+        const searchId = randomUUID();
+        await waitForPage(eventBus, searchId, {
+            waitMs: ADMIN_SEARCH_WAIT_MS,
+            // The admin pager only needs *something* stored before it reads back.
+            isSatisfied: async () => (await dbService.searchItems({
+                searchPhrase: query, page: 1, pageSize: 1, withTotal: false,
+            })).items.length > 0,
+            onReady: () => { searchPublisher.publish(query, { searchId }); },
+        });
     }
 
     const paged = await dbService.searchItems({
@@ -321,8 +349,10 @@ async function engineSearch(
 
     return {
         results: paged.items.map(toSearchResult),
-        total: paged.total,
-        totalPages: paged.totalPages,
+        // The admin portal pages with an explicit pager, so it keeps the exact
+        // total. The public search path opts out of the count (`withTotal`).
+        total: paged.total ?? paged.items.length,
+        totalPages: paged.totalPages ?? 1,
     };
 }
 

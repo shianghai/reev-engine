@@ -1,5 +1,7 @@
 import mongoose, { type Model } from 'mongoose';
-import ReevItemSchema from '../schemas/reev_item_schema.js';
+import EntitySchema from '../schemas/entity_schema.js';
+import { ENTITY_MODEL } from '../constants.js';
+import { normaliseKey } from '../quality/consensus.js';
 import ConnectionManager from './connection_manager.js';
 import logger from '../utils/logger.js';
 import type { ReevItem, PaginatedResponse, ScrollResponse } from '../types/engine.js';
@@ -39,7 +41,7 @@ export function parseScrollCursor(cursor?: string): ScrollCursor | null {
 }
 
 /**
- * Provides query methods against the reevitems MongoDB collection.
+ * Provides query methods against the `entities` MongoDB collection.
  * Uses ConnectionManager for shared MongoDB connection.
  */
 export default class DBService {
@@ -55,15 +57,15 @@ export default class DBService {
             await connMgr.init();
         }
 
-        this.model = mongoose.models['reevitems']
-            ? (mongoose.model('reevitems') as Model<ReevItem>)
-            : (mongoose.model<ReevItem>('reevitems', ReevItemSchema));
+        this.model = mongoose.models[ENTITY_MODEL]
+            ? (mongoose.model(ENTITY_MODEL) as Model<ReevItem>)
+            : (mongoose.model<ReevItem>(ENTITY_MODEL, EntitySchema));
 
         logger.info('DBService initialised');
     }
 
     /**
-     * Searches the reevitems collection for items matching the given query.
+     * Searches the entities collection for items matching the given query.
      */
     async searchItems({
         searchPhrase,
@@ -77,6 +79,7 @@ export default class DBService {
         // was computed, indexed, and then ignored.
         sortBy = 'quality.overall',
         sortOrder = 'desc',
+        withTotal = true,
     }: {
         searchPhrase?: string;
         category?: string;
@@ -87,11 +90,25 @@ export default class DBService {
         pageSize?: number;
         sortBy?: string;
         sortOrder?: 'asc' | 'desc';
+        /**
+         * Compute `total`/`totalPages`. Off for the hot search path: it is a
+         * second full pass over the filter on every request, purely to fill a
+         * number that is stale the moment the consumer persists another page.
+         * `hasMore` answers the only question a client actually acts on, and
+         * costs one extra row rather than another query.
+         */
+        withTotal?: boolean;
     }): Promise<PaginatedResponse<ReevItem>> {
         await this._ensureModel();
 
+        // Exact equality on the normalised key, not an unanchored
+        // case-insensitive `$regex`. The regex could take no prefix bounds from
+        // an index, so the filter+sort pair had to either sort in memory (a hard
+        // 32 MB failure, not just slowness) or scan the collection. Equality on
+        // `searchPhraseKey` is what the query always meant, and one compound
+        // index now serves the filter, the sort and the pagination.
         const filter: Record<string, unknown> = {};
-        if (searchPhrase) filter['searchPhrase'] = { $regex: searchPhrase, $options: 'i' };
+        if (searchPhrase) filter['searchPhraseKey'] = normaliseKey(searchPhrase);
         if (category) filter['category'] = category;
         if (sourceName) filter['sourceName'] = sourceName;
         if (sourceNames && sourceNames.length > 0) filter['sourceName'] = { $in: sourceNames };
@@ -104,17 +121,35 @@ export default class DBService {
             ? { _id: direction }
             : { [sortBy]: direction, _id: -1 };
 
-        const [items, total] = await Promise.all([
-            this.model!.find(filter).sort(sort).skip(skip).limit(pageSize).lean().exec(),
-            this.model!.countDocuments(filter).exec(),
+        // Fetch one extra row to answer `hasMore` without a second query.
+        const findPage = this.model!.find(filter).sort(sort).skip(skip)
+            .limit(pageSize + 1).lean().exec();
+
+        const [rows, total] = await Promise.all([
+            findPage,
+            withTotal ? this.model!.countDocuments(filter).exec() : Promise.resolve(undefined),
         ]);
 
+        const hasMore = rows.length > pageSize;
+        const items = (hasMore ? rows.slice(0, pageSize) : rows) as ReevItem[];
+
+        // Newest fetch time in this page, so the caller can decide whether the
+        // stored results are fresh enough to serve without a source fan-out.
+        let newestFetchedAt: Date | undefined;
+        for (const item of items) {
+            const at = item.fetchedAt ? new Date(item.fetchedAt) : undefined;
+            if (at && !Number.isNaN(at.getTime()) && (!newestFetchedAt || at > newestFetchedAt)) {
+                newestFetchedAt = at;
+            }
+        }
+
         return {
-            items: items as ReevItem[],
-            total,
+            items,
+            ...(total !== undefined ? { total, totalPages: Math.ceil(total / pageSize) } : {}),
+            hasMore,
+            newestFetchedAt,
             page,
             pageSize,
-            totalPages: Math.ceil(total / pageSize),
         };
     }
 
@@ -150,7 +185,7 @@ export default class DBService {
         await this._ensureModel();
 
         const filter: Record<string, unknown> = {
-            searchPhrase: { $regex: searchPhrase, $options: 'i' },
+            searchPhraseKey: normaliseKey(searchPhrase),
         };
 
         const parsed = parseScrollCursor(cursor);

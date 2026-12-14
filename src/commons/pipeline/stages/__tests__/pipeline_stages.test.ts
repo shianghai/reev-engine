@@ -103,8 +103,39 @@ describe('default pipeline (non-ai, AI disabled)', () => {
         expect(get(item, 'confidence')).toBeUndefined();
         expect(get(item, 'status')).toBe('ok');
         expect(get(item, 'relationships')).toEqual([]);
+        // `canonicalName` used to be hard-defaulted to null by reserved-fields.
+        // canonical-name now populates it deterministically — no AI needed for a
+        // name that arrives clean — and the raw name is not repeated in
+        // `aliases` because it is identical to the canonical one.
+        expect(get(item, 'canonicalName')).toBe('Avatar');
+        expect(get(item, 'canonicalKey')).toBe('avatar');
+        expect(get(item, 'canonicalConfidence')).toBe(1);
         expect(get(item, 'aliases')).toEqual([]);
-        expect(get(item, 'canonicalName')).toBeNull();
+    });
+
+    it('resolves the core entity fields from the schemaMapper', async () => {
+        const pipeline = buildDefaultPipeline();
+        const out = await pipeline.run([{
+            title: 'Avatar',
+            overview: 'A marine on Pandora.',
+            poster_path: 'https://img.example/avatar.jpg',
+            link: 'https://example.com/avatar',
+        }], ctx());
+        const item = out[0]!;
+        expect(get(item, 'description')).toBe('A marine on Pandora.');
+        expect(get(item, 'imageUrl')).toBe('https://img.example/avatar.jpg');
+        expect(get(item, 'url')).toBe('https://example.com/avatar');
+    });
+
+    it('canonicalises a noisy title without AI', async () => {
+        const pipeline = buildDefaultPipeline();
+        const out = await pipeline.run([{ title: 'Avatar (2009) - IMDb' }], ctx());
+        const item = out[0]!;
+        expect(get(item, 'canonicalName')).toBe('Avatar (2009)');
+        // The raw name is never lost, only deprioritised.
+        expect(get(item, 'aliases')).toEqual(['Avatar (2009) - IMDb']);
+        // Still a deterministic source: no fabricated classification confidence.
+        expect(get(item, 'confidence')).toBeUndefined();
     });
 
     it('returns an empty batch unchanged', async () => {

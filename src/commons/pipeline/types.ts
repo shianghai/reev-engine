@@ -24,6 +24,17 @@ export const PIPELINE_FIELDS = {
     relationships: '_relationships',
     aliases: '_aliases',
     canonicalName: '_canonicalName',
+    // ── Core entity fields (core-fields stage) ──
+    // The source-agnostic projection of `itemInfo`: with these four, a UI can
+    // render an item from any source without knowing its category or plugin.
+    description: '_description',
+    imageUrl: '_imageUrl',
+    url: '_url',
+    // ── Canonicalisation (canonical-name stage) ──
+    /** `normaliseKey(canonicalName)` — the grouping key shared with consensus. */
+    canonicalKey: '_canonicalKey',
+    /** 0–1 trust in `_canonicalName`; drives the `needs_review` downgrade. */
+    canonicalConfidence: '_canonicalConfidence',
 } as const;
 
 /** Read-only context shared with every stage for one endpoint's page of items. */

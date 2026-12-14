@@ -5,6 +5,7 @@ import { PluginRegistry } from '../plugins/plugin_registry.js';
 import { EventEmitter } from 'node:events';
 import logger from '../utils/logger.js';
 import { config } from '../config.js';
+import { ENTITY_MODEL } from '../constants.js';
 import type { WorkerTask } from '../types/config.js';
 import { ConsensusCollector, type ConsensusEntry } from '../quality/consensus.js';
 import { applyConsensusToDocs, applyConsensusToDb } from '../quality/apply_consensus.js';
@@ -33,6 +34,22 @@ export interface EngineSearchOptions {
      * serves its slice of the requested `page`. `fresh` marks page 1.
      */
     pagination?: { pageSize: number; page: number; fresh: boolean };
+    /**
+     * Cap on upstream pages fetched per endpoint for this run.
+     *
+     * An interactive search needs one page; crawling every source to exhaustion
+     * for results the caller will never look at is pure cost — on the Google
+     * path, `maxPages` (10) x 10 items x (1 crawl + 2 LLM calls).
+     */
+    maxPages?: number;
+    /**
+     * Stop dispatching further pages once this many items have been saved in
+     * this run. Counts items saved by THIS search, not items already stored, so
+     * it can over-fetch slightly but never under-fetches.
+     */
+    targetCount?: number;
+    /** Refresh run: persisted re-sightings overwrite stored data (reviewed entities excepted). */
+    refresh?: boolean;
 }
 
 /**
@@ -123,6 +140,8 @@ export default class ReevEngine extends EventEmitter {
 
                 let totalTasks = 0;
                 let completedTasks = 0;
+                let savedSoFar = 0;
+                let truncated = false;
                 const errors: SearchErrorEvent[] = [];
                 const handles: TaskHandle[] = [];
 
@@ -155,6 +174,8 @@ export default class ReevEngine extends EventEmitter {
                             }
                             const task: WorkerTask = {
                                 searchId,
+                                ...(typeof opts.maxPages === 'number' ? { maxPages: opts.maxPages } : {}),
+                                ...(opts.refresh ? { refresh: true } : {}),
                                 categoryName: pluginName,
                                 apiName: api.name,
                                 endPointName: endPoint.name,
@@ -219,6 +240,16 @@ export default class ReevEngine extends EventEmitter {
                             endPointName,
                             count: m.count,
                         } satisfies SearchSavedEvent);
+
+                        // Enough saved to fill the requested page: stop paginating.
+                        // Workers finish the page they are on, then report done, so
+                        // `search:complete` still fires — flagged `truncated`.
+                        savedSoFar += m.count;
+                        if (!truncated && typeof opts.targetCount === 'number' && opts.targetCount > 0
+                            && savedSoFar >= opts.targetCount) {
+                            truncated = true;
+                            this.stopSearch(searchId);
+                        }
                     } else if (m.type === 'results' && Array.isArray(m.data)) {
                         this.collectLive(searchId, m.data as Record<string, unknown>[], m.consensus);
                     }
@@ -267,6 +298,7 @@ export default class ReevEngine extends EventEmitter {
                                 query,
                                 totalTasks,
                                 errors,
+                                truncated,
                             } satisfies SearchCompleteEvent);
                         });
                     }
@@ -359,9 +391,9 @@ export default class ReevEngine extends EventEmitter {
                 );
             }
 
-            if (persisted && mongoose.models['reevitems']) {
+            if (persisted && mongoose.models[ENTITY_MODEL]) {
                 const updated = await applyConsensusToDb(
-                    mongoose.model('reevitems'),
+                    mongoose.model(ENTITY_MODEL),
                     signals,
                     config.QUALITY_PROFILE,
                 );

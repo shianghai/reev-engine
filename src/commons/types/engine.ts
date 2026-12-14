@@ -47,6 +47,11 @@ export interface SearchCompleteEvent {
     query: string;
     totalTasks: number;
     errors: SearchErrorEvent[];
+    /**
+     * True when the engine stopped the search early (it reached its
+     * `targetCount`), so the sources were NOT run to exhaustion.
+     */
+    truncated?: boolean;
 }
 
 export interface SearchDataEvent {
@@ -81,7 +86,7 @@ export type EngineEventMap = {
 
 // ─── Database Items ──────────────────────────────────────────────────────────
 
-export interface ReevItem {
+export interface Entity {
     id: string;
     category: string;
     sourceName: string;
@@ -117,6 +122,23 @@ export interface ReevItem {
     aliases?: string[];
     /** Graph edges to other entities. Reserved — filled by the relationships pipeline. */
     relationships?: Relationship[];
+
+    /** `normaliseKey(canonicalName)` — what identity matching groups on. */
+    canonicalKey?: string;
+    /** 0–1 trust in `canonicalName`; gates promotion on a later sighting. */
+    canonicalNameConfidence?: number;
+    /** Resolved identity keys. Internal — projected out of client responses. */
+    identityKeys?: string[];
+    /** Bumped when a re-sighting matches this entity. `fetchedAt` is not touched. */
+    lastSeenAt?: Date | string;
+    /** Normalised `searchPhrase`, matched with exact equality by the read path. */
+    searchPhraseKey?: string;
+
+    // ── Core entity fields ──
+    // The source-agnostic projection of `itemInfo`.
+    description?: string;
+    imageUrl?: string;
+    url?: string;
 }
 
 export interface DbItemProps {
@@ -130,14 +152,34 @@ export interface DbItemProps {
 
 export interface PaginatedResponse<T> {
     items: T[];
-    total: number;
+    /**
+     * Total matching documents. **Optional**: computing it is a second full pass
+     * over the filter on every request, and an exact total over a collection the
+     * consumer is still writing into is a fiction anyway. Omitted when the
+     * caller asks for `hasMore` instead.
+     */
+    total?: number;
     page: number;
     pageSize: number;
-    totalPages: number;
+    /** Omitted alongside `total`. */
+    totalPages?: number;
+    /** Whether another page exists — one extra row, not a second query. */
+    hasMore?: boolean;
+    /** Newest `fetchedAt` in the result set; drives the cache-first freshness check. */
+    newestFetchedAt?: Date | undefined;
 }
 
 export interface ParsedApiResponse {
     results: Record<string, unknown>[];
+    /**
+     * The upstream items exactly as they arrived, before field transforms, the
+     * custom transformer or AI enrichment — positionally aligned with `results`.
+     *
+     * Carried so the persist path can archive them (`searchresultitems`): a
+     * better extractor shipped later can then be re-run over historical data
+     * instead of re-querying every source and paying the API cost again.
+     */
+    rawResults?: Record<string, unknown>[];
     currentPage: number;
     totalPages: number;
 }
@@ -163,3 +205,9 @@ export interface PhraseEndpointCache {
     apiName: string;
     cachedPhrases: Map<string, CachedPhrase>;
 }
+
+/**
+ * @deprecated Renamed to {@link Entity} when `reevitems` became `entities`.
+ * Retained for one release so existing importers keep compiling.
+ */
+export type ReevItem = Entity;

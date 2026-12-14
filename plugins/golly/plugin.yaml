@@ -59,6 +59,9 @@ endpoints:
     schemaMapper:
       - name: title
       - title: title
+      # The feed carries no summary field; the title is the only description
+      # available, and an entity with none renders as a blank card.
+      - description: title
       - external_id: external_id
       - image_url: image_url
       - url: product_url
@@ -117,6 +120,9 @@ endpoints:
     schemaMapper:
       - name: title
       - title: title
+      # The feed carries no summary field; the title is the only description
+      # available, and an entity with none renders as a blank card.
+      - description: title
       - external_id: external_id
       - image_url: image_url
       - url: product_url
@@ -175,6 +181,9 @@ endpoints:
     schemaMapper:
       - name: title
       - title: title
+      # The feed carries no summary field; the title is the only description
+      # available, and an entity with none renders as a blank card.
+      - description: title
       - external_id: external_id
       - image_url: image_url
       - url: product_url

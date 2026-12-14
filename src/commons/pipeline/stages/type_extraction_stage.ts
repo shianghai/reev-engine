@@ -80,6 +80,15 @@ export const typeExtractionStage: PipelineStage = {
                 break;
             }
 
+            // canonical-name may already have classified this item: on
+            // ai_enriched sources its batched call returns the subcategory
+            // alongside the canonical name, so re-asking here would be a second
+            // LLM call for an answer we already have.
+            if (item[PIPELINE_FIELDS.subcategory] !== undefined
+                && item[PIPELINE_FIELDS.confidence] !== undefined) {
+                continue;
+            }
+
             const name = entityName(item);
             if (!name) {
                 item[PIPELINE_FIELDS.status] = 'unknown';

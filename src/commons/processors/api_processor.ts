@@ -4,7 +4,7 @@ import 'dotenv/config';
 import { saveResponse, getPhraseCache, buildReevDocuments } from '../utils/mongo_utils.js';
 import PhraseCache from '../classes/phrase_cache.js';
 import ConnectionManager from '../services/connection_manager.js';
-import ReevItemSchema from '../schemas/reev_item_schema.js';
+import EntitySchema from '../schemas/entity_schema.js';
 import logger from '../utils/logger.js';
 import GenericApiWrapper from '../plugins/generic_wrapper.js';
 import { DEFAULT_PAGE_SIZE, PORTION_FETCH_RETRIES, PORTION_FETCH_BASE_DELAY_MS } from '../constants.js';
@@ -198,13 +198,13 @@ if (!isMainThread && parentPort) {
 
                 const result = await saveResponse(
                     data,
-                    ReevItemSchema,
+                    EntitySchema,
                     null,
                     _idProps,
                     dbItemProps,
                     phraseCacheInstance!,
                     schemaMapper,
-                    { preserveItemShape },
+                    { preserveItemShape, searchId: task.searchId, persistMode: task.refresh ? 'refresh' : 'sighting' },
                 );
 
                 // Notify main thread that data has been persisted to the DB.
@@ -249,11 +249,17 @@ if (!isMainThread && parentPort) {
 
             if (shouldPersist && phraseCacheInstance) {
                 const cache = await getPhraseCache(phraseCacheInstance, endPointName, apiName, query);
-                lastPageQueried = cache?.cachedPhrases.get(query)?.lastPageQueried ?? 0;
-                totalPages = cache?.cachedPhrases.get(query)?.totalPages ?? 5;
+                lastPageQueried = cache?.lastPageQueried ?? 0;
+                totalPages = cache?.totalPages ?? 5;
             }
 
-            workerLog.debug({ lastPageQueried, totalPages }, 'Cache state');
+            // `depth=shallow` caps how far this run paginates. The endpoint
+            // still resumes where it left off; it just stops sooner.
+            if (typeof task.maxPages === 'number' && task.maxPages > 0) {
+                totalPages = Math.min(totalPages, lastPageQueried + task.maxPages);
+            }
+
+            workerLog.debug({ lastPageQueried, totalPages, maxPages: task.maxPages }, 'Cache state');
 
             if (lastPageQueried !== undefined) {
                 await endPointHandler.handleRequestMethod(lastPageQueried + 1, totalPages);

@@ -12,6 +12,9 @@ import PageCrawler from '../classes/page_crawler.js';
 import AIService from '../services/ai_service.js';
 import { CredentialManager } from './credential_manager.js';
 import logger from '../utils/logger.js';
+import { config } from '../config.js';
+import { INFERENCED_CATEGORY } from './manifest_validator.js';
+import type { CrawlResult, CategoryKey } from '../types/ai.js';
 import type { AxiosResponse } from 'axios';
 import type { SchemaMapperEntry } from '../types/config.js';
 import type { ParsedApiResponse } from '../types/engine.js';
@@ -45,6 +48,29 @@ function resolvePath(obj: unknown, pathDef: string | string[]): unknown {
     return current;
 }
 
+/** Outcome of re-fetching a single stored entity from its source. */
+export type DetailResult =
+    | { status: 'ok'; data: ParsedApiResponse }
+    | { status: 'gone' }
+    | { status: 'unsupported' };
+
+/**
+ * Resolves the source-side id of a stored entity: reads the dot path `idFrom`
+ * off it and, when `idPattern` is given, extracts capture group 1.
+ */
+export function resolveDetailId(
+    entity: Record<string, unknown>,
+    idFrom: string,
+    idPattern?: string,
+): string | null {
+    const value = resolvePath(entity, idFrom);
+    if (typeof value !== 'string' && typeof value !== 'number') return null;
+    const text = String(value);
+    if (!idPattern) return text || null;
+    const match = new RegExp(idPattern).exec(text);
+    return match?.[1] ?? null;
+}
+
 export default class GenericApiWrapper extends ApiWrapper {
     private pluginConfig: PluginManifest;
     private endpointConfig: PluginEndpoint;
@@ -76,6 +102,10 @@ export default class GenericApiWrapper extends ApiWrapper {
                 timeout: crawl?.timeoutMs,
                 maxContentLength: crawl?.maxContentLength,
                 maxTextLength: crawl?.maxTextLength,
+                // The source's own declared freshness window doubles as the
+                // crawl cache's TTL — Google declares 12 hours.
+                cacheTtlHours: pluginConfig.trustScore?.refreshIntervalHours
+                    ?? config.CRAWL_CACHE_DEFAULT_HOURS,
             });
             this.aiService = new AIService();
         }
@@ -146,6 +176,101 @@ export default class GenericApiWrapper extends ApiWrapper {
                 config: axiosErr.config ?? ({} as AxiosResponse['config']),
             };
         }
+    }
+
+    // ─── Entity refresh ──────────────────────────────────────────────────
+
+    /**
+     * Re-fetches ONE stored entity from its source's detail endpoint.
+     *
+     * Reuses the search path's auth, lookups, field transforms and custom
+     * transformer, so the record comes back in exactly the shape a search
+     * result does and flows through the same pipeline.
+     *
+     * Returns `gone` for a 404/410 (the source no longer has the record) and
+     * `unsupported` when the endpoint has no `detail` block or the id cannot be
+     * resolved. Other failures throw, so the caller can back off.
+     */
+    async fetchDetail(
+        _endpointName: string,
+        entity: Record<string, unknown>,
+    ): Promise<DetailResult> {
+        const detail = this.endpointConfig.detail;
+        if (!detail) return { status: 'unsupported' };
+
+        const id = resolveDetailId(entity, detail.idFrom, detail.idPattern);
+        if (!id) return { status: 'unsupported' };
+
+        await this.ensureLookups();
+
+        const auth = this.pluginConfig.auth;
+        const params: Record<string, string> = { ...detail.params };
+        Object.assign(params, this.credentialManager.getAuthParams(this.pluginConfig.name, auth));
+
+        const qs = Object.entries(params)
+            .map(([k, v]) => `${encodeURIComponent(k)}=${v}`)
+            .join('&');
+        const base = detail.path.replace('{id}', encodeURIComponent(id));
+        const url = qs ? `${base}?${qs}` : base;
+
+        const headers = await this.credentialManager.getAuthHeaders(this.pluginConfig.name, auth);
+        const response = await this.client.request({
+            url,
+            method: detail.method ?? 'GET',
+            headers,
+            validateStatus: () => true,
+        });
+
+        if (response.status === 404 || response.status === 410) return { status: 'gone' };
+        if (response.status < 200 || response.status >= 300) {
+            throw new Error(`detail request failed with HTTP ${response.status}`);
+        }
+
+        const raw = detail.responsePath ? resolvePath(response.data, detail.responsePath) : response.data;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('detail response did not contain a record');
+        }
+
+        await this.ensureTransformer();
+        const record = raw as Record<string, unknown>;
+        const results = this.transformerFn
+            ? await this.transformerFn([record])
+            : [this.applyFieldTransforms({ ...record })];
+
+        return {
+            status: 'ok',
+            data: { results, rawResults: [record], currentPage: 1, totalPages: 1 },
+        };
+    }
+
+    /**
+     * Re-crawls an `ai_enriched` entity's page (bypassing the crawl cache) and
+     * runs the same extraction a search would. Returns `unsupported` for a
+     * source that does not crawl.
+     */
+    async recrawl(entity: Record<string, unknown>): Promise<DetailResult> {
+        const url = typeof entity['url'] === 'string' ? entity['url'] : undefined;
+        if (!url || !this.pageCrawler || !this.aiService) return { status: 'unsupported' };
+
+        const page = await this.pageCrawler.crawl(url, { bypassCache: true });
+        if (!page) throw new Error(`recrawl failed for ${url}`);
+
+        const item: GoogleSearchResultItem = {
+            title: typeof entity['name'] === 'string' ? entity['name'] : url,
+            link: url,
+            snippet: typeof entity['description'] === 'string' ? entity['description'] : '',
+        } as GoogleSearchResultItem;
+
+        const enriched = await this.analysePage(item, page, null);
+        return {
+            status: 'ok',
+            data: {
+                results: [enriched as unknown as Record<string, unknown>],
+                rawResults: [item as unknown as Record<string, unknown>],
+                currentPage: 1,
+                totalPages: 1,
+            },
+        };
     }
 
     async parseResponse(response: unknown, _schemaMapper?: SchemaMapperEntry[]): Promise<ParsedApiResponse | null> {
@@ -245,6 +370,7 @@ export default class GenericApiWrapper extends ApiWrapper {
 
             return {
                 results: transformed,
+                rawResults: results as Record<string, unknown>[],
                 currentPage: this.getCurrentPage(response),
                 totalPages: this.getTotalPages(response),
             };
@@ -267,6 +393,7 @@ export default class GenericApiWrapper extends ApiWrapper {
 
             return {
                 results: enrichedResults as unknown as Record<string, unknown>[],
+                rawResults: items as unknown as Record<string, unknown>[],
                 currentPage: this.getCurrentPage(response),
                 totalPages: this.getTotalPages(response),
             };
@@ -280,17 +407,26 @@ export default class GenericApiWrapper extends ApiWrapper {
         }
     }
 
+    /**
+     * Crawls a page of results, then enriches them.
+     *
+     * Crawling happens first for the whole page so the classification of every
+     * item can be resolved in ONE call rather than one per item. That halves the
+     * LLM calls on this path: ten items used to mean ten classify + ten extract
+     * calls queued through a burst-10 / 3-per-second token bucket.
+     */
     private async batchCrawl(items: GoogleSearchResultItem[], concurrency: number): Promise<EnrichedSearchResult[]> {
-        const results: EnrichedSearchResult[] = [];
+        const crawled: Array<{ item: GoogleSearchResultItem; page: CrawlResult | null }> = [];
 
         try {
             for (let i = 0; i < items.length; i += concurrency) {
                 const batch = items.slice(i, i + concurrency);
                 try {
-                    const enriched = await Promise.all(
-                        batch.map((item) => this.crawlAndAnalysePage(item)),
-                    );
-                    results.push(...enriched);
+                    const pages = await Promise.all(batch.map(async (item) => ({
+                        item,
+                        page: item.link && this.pageCrawler ? await this.pageCrawler.crawl(item.link) : null,
+                    })));
+                    crawled.push(...pages);
                 } catch (err) {
                     this.pluginLog.error({ err, batchStart: i, batchSize: batch.length }, 'Batch crawl failed');
                     continue; // Skip this batch on error and proceed with the next batches
@@ -300,18 +436,58 @@ export default class GenericApiWrapper extends ApiWrapper {
             this.pluginLog.error({ err }, 'Batch crawl aborted');
         }
 
+        // One classify call for the whole page. Only for endpoints that do not
+        // pin a category — a pinned one never needed classification at all.
+        let categories = new Map<number, CategoryKey>();
+        const needsClassify = !this.endpointConfig.category
+            || this.endpointConfig.category === INFERENCED_CATEGORY;
+        if (needsClassify && this.aiService) {
+            const classifiable = crawled
+                .map(({ item, page }, index) => ({ item, page, index }))
+                .filter((e): e is { item: GoogleSearchResultItem; page: CrawlResult; index: number } =>
+                    !!e.page && (e.page.text?.trim().length ?? 0) >= 50);
+
+            if (classifiable.length > 0) {
+                categories = await this.aiService.classifyBatch(classifiable.map((e) => ({
+                    index: e.index,
+                    searchPhrase: this.query,
+                    title: e.page.meta?.title ?? e.item.title,
+                    url: e.item.link,
+                    snippet: e.page.meta?.metaDescription ?? e.item.snippet,
+                    pageText: e.page.text,
+                })));
+            }
+        }
+
+        const results: EnrichedSearchResult[] = [];
+        for (let i = 0; i < crawled.length; i += concurrency) {
+            const slice = crawled.slice(i, i + concurrency);
+            try {
+                const enriched = await Promise.all(slice.map((entry, j) =>
+                    this.analysePage(entry.item, entry.page, categories.get(i + j) ?? null),
+                ));
+                results.push(...enriched);
+            } catch (err) {
+                this.pluginLog.error({ err, batchStart: i }, 'Batch analyse failed');
+            }
+        }
+
         return results;
     }
 
-    private async crawlAndAnalysePage(item: GoogleSearchResultItem): Promise<EnrichedSearchResult> {
+    /**
+     * Extracts schema fields from an already-crawled page.
+     *
+     * `preClassified` is the category the batched classify call resolved for
+     * this item; when set, `classifyAndExtract` skips its own classify call.
+     */
+    private async analysePage(
+        item: GoogleSearchResultItem,
+        crawled: CrawlResult | null,
+        preClassified: CategoryKey | null,
+    ): Promise<EnrichedSearchResult> {
         try {
-            const url = item.link;
-            if (!url || !this.pageCrawler || !this.aiService) {
-                return { ...item, _classifiedCategory: null, _extractedData: null, _aiContext: null };
-            }
-
-            const crawled = await this.pageCrawler.crawl(url);
-            if (!crawled) {
+            if (!crawled || !this.aiService) {
                 return { ...item, _classifiedCategory: null, _extractedData: null, _aiContext: null };
             }
 
@@ -321,6 +497,7 @@ export default class GenericApiWrapper extends ApiWrapper {
                 pageMeta: crawled.meta,
                 searchResult: item,
                 category: this.endpointConfig.category,
+                preClassified,
             });
 
             const enriched: EnrichedSearchResult = {
@@ -384,8 +561,13 @@ export default class GenericApiWrapper extends ApiWrapper {
         for (const [fieldName, transform] of Object.entries(transforms)) {
             const value = item[fieldName];
 
-            if (transform.type === 'prefix' && transform.value && typeof value === 'string') {
-                item[fieldName] = transform.value + value;
+            // Numbers are coerced: the common use of `prefix` is building a
+            // canonical URL from a numeric record id (TMDB's `id` → its
+            // themoviedb.org page), and requiring a string would silently skip
+            // exactly that case.
+            if (transform.type === 'prefix' && transform.value
+                && (typeof value === 'string' || typeof value === 'number')) {
+                item[fieldName] = transform.value + String(value);
             }
 
             if (transform.type === 'lookup_map' && transform.lookup) {

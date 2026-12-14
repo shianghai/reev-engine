@@ -52,8 +52,69 @@ function checkEnvVar(envVarName: string, warnings: string[]): void {
  * Reserved top-level entity fields that a schemaMapper may target even though
  * they aren't part of a category's itemInfo schema — they map onto the entity's
  * own columns (e.g. the display `name`).
+ *
+ * The four core fields are here so a source can supply them regardless of its
+ * category: `MovieSchema` declares no `url`, but a movie still has one, and
+ * warning about a mapping the entity model explicitly asks for would be noise.
  */
-const RESERVED_ENTITY_MAPPER_FIELDS = new Set(['name', 'subcategory']);
+const RESERVED_ENTITY_MAPPER_FIELDS = new Set([
+    'name', 'subcategory', 'description', 'image_url', 'url',
+]);
+
+/**
+ * The core entity fields every source should supply, keyed by the conventional
+ * `schemaMapper` target. With these four an entity renders from any source
+ * without per-plugin knowledge.
+ *
+ * Aliases mirror `core_fields_stage`'s resolution ladder: a manifest that maps
+ * `overview` or `snippet` under its own name still satisfies `description`.
+ */
+const CORE_FIELD_ALIASES: Record<string, string[]> = {
+    name: ['name', 'title', 'full_name'],
+    description: ['description', 'overview', 'snippet', 'summary', 'abstract', 'excerpt'],
+    image_url: ['image_url', 'poster_path', 'thumbnail_url', 'profile_path', 'image'],
+    url: ['url', 'link', 'product_url', 'permalink', 'display_url'],
+};
+
+/**
+ * Checks that each core entity field is resolvable from the endpoint's mapper.
+ *
+ * Only `name` is an error, and only for standard sources: it is the one field
+ * with no runtime fallback (`ai_enriched` sources get theirs from AI extraction
+ * at runtime). The other three are warnings on purpose — erroring on them would
+ * make every currently shipped plugin fail validation, and a validator that
+ * rejects the existing plugin set is a validator people disable.
+ */
+function checkCoreEntityFields(
+    endpointName: unknown,
+    schemaMapper: Record<string, unknown>[],
+    aiEnriched: boolean,
+    errors: string[],
+    warnings: string[],
+): void {
+    const mapped = new Set<string>();
+    for (const entry of schemaMapper) {
+        if (entry && typeof entry === 'object') {
+            for (const key of Object.keys(entry)) mapped.add(key);
+        }
+    }
+
+    for (const [field, aliases] of Object.entries(CORE_FIELD_ALIASES)) {
+        if (aliases.some((alias) => mapped.has(alias))) continue;
+
+        const message =
+            `Endpoint "${String(endpointName)}": no schemaMapper entry resolves the core entity field `
+            + `"${field}" (tried: ${aliases.join(', ')})`;
+
+        if (field === 'name' && !aiEnriched) {
+            errors.push(message);
+        } else if (field === 'name') {
+            warnings.push(`${message} — AI extraction supplies it at runtime`);
+        } else {
+            warnings.push(message);
+        }
+    }
+}
 
 /** Warn for any schemaMapper target field not present in the resolved schema. */
 function warnUnknownMapperFields(
@@ -113,10 +174,53 @@ function validatePluginSchemas(
     }
 }
 
+/** Validates an endpoint's optional `detail` block (single-entity re-fetch). */
+export function validateDetailBlock(endpointName: unknown, detail: unknown, errors: string[]): void {
+    const label = `Endpoint "${String(endpointName)}": detail`;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) {
+        errors.push(`${label} must be an object`);
+        return;
+    }
+    const d = detail as Record<string, unknown>;
+
+    if (typeof d['path'] !== 'string' || !d['path'].trim()) {
+        errors.push(`${label}.path is required`);
+    } else if (!d['path'].includes('{id}')) {
+        errors.push(`${label}.path must contain the "{id}" placeholder`);
+    }
+    if (typeof d['idFrom'] !== 'string' || !d['idFrom'].trim()) {
+        errors.push(`${label}.idFrom is required (dot path on the stored entity, e.g. "itemInfo.id")`);
+    }
+    if (d['idPattern'] !== undefined) {
+        if (typeof d['idPattern'] !== 'string') {
+            errors.push(`${label}.idPattern must be a string`);
+        } else {
+            try {
+                // `pattern|` always matches the empty string, so the result's length
+                // is the number of capture groups + 1 without needing an input.
+                const groups = (new RegExp(`${d['idPattern']}|`).exec('')?.length ?? 1) - 1;
+                if (groups < 1) errors.push(`${label}.idPattern needs a capture group`);
+            } catch {
+                errors.push(`${label}.idPattern is not a valid regular expression`);
+            }
+        }
+    }
+    if (d['method'] !== undefined && d['method'] !== 'GET') {
+        errors.push(`${label}.method must be "GET"`);
+    }
+    if (d['params'] !== undefined && (typeof d['params'] !== 'object' || d['params'] === null || Array.isArray(d['params']))) {
+        errors.push(`${label}.params must be an object of strings`);
+    }
+    const rp = d['responsePath'];
+    if (rp !== undefined && typeof rp !== 'string' && !(Array.isArray(rp) && rp.every((x) => typeof x === 'string'))) {
+        errors.push(`${label}.responsePath must be a string or string array`);
+    }
+}
+
 /**
  * Validate an endpoint's `category` / `schemaMapper` under the persistence policy:
  *
- *   - **persist: true** — results are written to the shared `reevitems`
+ *   - **persist: true** — results are written to the shared `entities`
  *     collection, so the endpoint MUST provide a `schemaMapper`, and its
  *     `category` must be a schema-registry category (or "inferenced" for AI
  *     classification). schemaMapper fields are checked against that registry schema.
@@ -132,6 +236,7 @@ function validateEndpointCategory(
     pluginSchemas: Array<Record<string, unknown>>,
     errors: string[],
     warnings: string[],
+    aiEnriched = false,
 ): void {
     const name = ep['name'];
     const category = ep['category'];
@@ -142,6 +247,10 @@ function validateEndpointCategory(
     }
 
     const schemaMapper = Array.isArray(ep['schemaMapper']) ? (ep['schemaMapper'] as Record<string, unknown>[]) : null;
+
+    // Every source, persisted or not, should supply the core entity fields: the
+    // live/direct path renders them too.
+    if (schemaMapper) checkCoreEntityFields(name, schemaMapper, aiEnriched, errors, warnings);
 
     if (persist) {
         // Persisted sources must always provide a schemaMapper.
@@ -330,6 +439,10 @@ export function validateManifest(manifest: unknown): ValidationResult {
         errors.push('endpoints must be a non-empty array');
     } else {
         const persist = m['persist'] !== false; // default true
+        // ai_enriched sources resolve `name` through AI extraction at runtime,
+        // so a missing mapping is a warning for them rather than an error.
+        const behavior = m['behavior'] as { type?: string } | undefined;
+        const aiEnriched = behavior?.type === 'ai_enriched';
         const pluginSchemas = Array.isArray(m['schemas']) ? (m['schemas'] as Array<Record<string, unknown>>) : [];
         for (const ep of m['endpoints'] as Record<string, unknown>[]) {
             if (typeof ep['name'] !== 'string') errors.push('Each endpoint must have a "name" string');
@@ -358,12 +471,14 @@ export function validateManifest(manifest: unknown): ValidationResult {
                 }
             }
 
+            if (ep['detail'] !== undefined) validateDetailBlock(ep['name'], ep['detail'], errors);
+
             // Validate optional subcategory field
             if (ep['subcategory'] !== undefined && typeof ep['subcategory'] !== 'string') {
                 errors.push(`Endpoint "${ep['name']}": subcategory must be a string if provided`);
             }
 
-            validateEndpointCategory(ep, persist, pluginSchemas, errors, warnings);
+            validateEndpointCategory(ep, persist, pluginSchemas, errors, warnings, aiEnriched);
         }
 
         // Plugin-defined schemas are only a valid fallback when persist is false.

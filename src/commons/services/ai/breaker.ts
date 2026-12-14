@@ -17,8 +17,18 @@ import { config } from '../../config.js';
  * after a cooldown so a topped-up balance or rotated key recovers on its own.
  */
 
-/** Statuses that mean "this key/account cannot call the provider at all". */
-const FATAL_STATUSES = new Set([401, 402, 403]);
+/**
+ * Statuses that mean "this call can never succeed as configured".
+ *
+ * 401/402/403 — credentials, billing, permissions.
+ * 404 — the endpoint or model does not exist. In practice this is a
+ *   misconfigured base URL (the SDK appends `/v1/messages`, so a base URL
+ *   ending in `/v1` yields `/v1/v1/messages`) or a stale model id. It repeats
+ *   identically for every caller, and treating it as transient is what let a
+ *   single bad URL burn every worker's entire time budget on doomed retries
+ *   until the task was killed — losing results that had already been fetched.
+ */
+const FATAL_STATUSES = new Set([401, 402, 403, 404]);
 
 let openUntil = 0;
 
@@ -58,7 +68,9 @@ export function tripAiBreakerIfFatal(err: unknown): boolean {
     if (!wasOpen) {
         logger.error(
             { err: (err as Error).message, cooldownMs: config.AI_BREAKER_COOLDOWN_MS },
-            'AI provider rejected the credentials — opening circuit breaker; enrichment is skipped until it re-arms',
+            'AI provider returned a non-transient error — opening circuit breaker; '
+            + 'enrichment is skipped until it re-arms. Check AI_API_KEY, AI_MODEL and '
+            + 'AI_BASE_URL (it must NOT end in /v1 — the SDK appends that).',
         );
     }
     return true;

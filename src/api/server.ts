@@ -34,6 +34,7 @@ export default function createApp(ctx: AppContext): Application {
             uptime: process.uptime(),
             mongo: connMgr.isMongoReady,
             redis: connMgr.isRedisReady,
+            
         });
     });
 

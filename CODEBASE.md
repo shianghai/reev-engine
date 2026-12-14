@@ -25,12 +25,20 @@
 | Testing            | vitest v4 + supertest                                                  |
 | Dev Runner         | tsx (watch mode)                                                       |
 | Config             | dotenv — see `.env.example`                                            |
-| Entry Point        | `src/index.ts` → `dist/index.js`                                      |
+| Entry Points       | `src/api/index.ts`, `src/consumer/index.ts`, `src/refresher/index.ts` → `dist/**` |
 
 ### Scripts
 
-| Script          | Command                  | Description                        |
-|-----------------|--------------------------|------------------------------------|
+| Script                     | Description |
+|----------------------------|-------------|
+| `npm run dev`              | API + consumer + refresher with hot reload (`npm-run-all --parallel`) |
+| `npm run dev:api` / `dev:consumer` / `dev:refresher` | One process |
+| `npm run build`            | `prebuild` (roadmap gate) then `tsc` to `dist/` |
+| `npm run start:api` / `start:consumer` / `start:refresher` | Production, from `dist/` |
+| `npm run check:roadmap`    | Roadmap gate + docs lint (see the workflow in `docs/roadmap/ROADMAP.md`) |
+| `npm run lint` / `typecheck` / `test` | ESLint, `tsc --noEmit`, vitest |
+
+-----------------|--------------------------|------------------------------------|
 | `npm run build` | `tsc`                    | Compile to `dist/`                 |
 | `npm run dev`   | `tsx watch src/index.ts` | Development with hot-reload        |
 | `npm start`     | `node dist/index.js`     | Production                         |
@@ -73,7 +81,8 @@ src/
 │
 ├── schemas/
 │   ├── schema_registry.ts                # Schema registry — maps CategoryKey → Mongoose schema, description, label, domain, subcategories
-│   ├── reev_item_schema.ts               # ReevItemSchema — unified item stored in `reevitems` collection
+│   ├── entity_schema.ts                  # EntitySchema — unified entity stored in `entities` collection
+│   ├── search_result_item_schema.ts      # SearchResultItemSchema — verbatim raw upstream archive
 │   └── categories/                       # Domain-split Mongoose sub-schemas (43 total)
 │       ├── index.ts                      # Barrel re-export of all category schemas
 │       ├── entertainment.schemas.ts      # Movie, TVShow, Music, Podcast, VideoGame, Book, Anime
@@ -95,7 +104,7 @@ src/
 ├── services/
 │   ├── ai_service.ts                     # AIService — content classification + field extraction (rate-limited)
 │   ├── connection_manager.ts             # ConnectionManager singleton — MongoDB + Redis lifecycle
-│   └── db_service.ts                     # DBService — query reevitems collection for the API layer
+│   └── db_service.ts                     # DBService — query entities collection for the API layer
 │
 ├── types/                                # Shared TypeScript interfaces (no runtime code)
 │   ├── index.ts                          # Barrel re-export
@@ -108,6 +117,10 @@ src/
 │   ├── axios_utils.ts                    # retryWithBackoff() — exponential backoff with jitter
 │   ├── logger.ts                         # pino singleton logger
 │   ├── mongo_utils.ts                    # buildReevItem(), buildReevDocuments(), saveResponse(), etc.
+│   ├── ../entity/normalize_name.ts       # deterministic canonical-name rules (no AI)
+│   ├── ../entity/identity.ts             # identity keys — what "the same entity" means
+│   ├── ../entity/entity_repository.ts    # persistBatch() — dedupe on write, names-only update
+│   └── ../entity/raw_archive.ts          # archiveRawResults() — verbatim upstream archive
 │   ├── rate_limiter.ts                   # TokenBucket — generic token-bucket rate limiter
 │   ├── sanitize.ts                       # sanitizeSearchQuery() — input sanitization at API boundary
 │   └── schema_utils.ts                   # getSchemaData() — maps API response fields via schemaMapper
@@ -398,15 +411,15 @@ Run: `npm test` (48 tests total)
 
 ## 7. Extension Points
 
-### Adding a New API Wrapper
+### Adding a New API (plugin)
 
-1. Create `src/wrappers/<provider>/<provider>.ts`
-2. Extend `ApiWrapper` and implement all abstract methods
-3. Add configuration entry in `src/data/api_categories.ts`
-4. Add corresponding Mongoose sub-schema in `src/schemas/categories/<domain>.schemas.ts`
-5. Re-export from `src/schemas/categories/index.ts`
-6. Update `schemaRegistry` in `src/schemas/schema_registry.ts`
-7. Add `CategoryKey` variant to `src/types/ai.ts`
+Sources are config-driven plugins, not code. See [PLUGINS.md](PLUGINS.md).
+
+1. Create `plugins/<name>/plugin.yaml` (auth, endpoints, `schemaMapper`, `trustScore`).
+2. Point each endpoint's `category` at a built-in schema (or `inferenced` for AI classification).
+3. Optional: add a `detail` block so the entity refresher can re-fetch a single record.
+4. Optional: a custom `transformer` module for non-standard responses.
+5. The loader validates the manifest (`manifest_validator.ts`); hot reload applies it without a restart.
 
 ### Adding a New Category Schema
 

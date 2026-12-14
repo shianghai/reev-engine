@@ -42,6 +42,24 @@ export const PORTION_FETCH_RETRIES = 2;
 /** Base backoff (ms) for `PORTION_FETCH_RETRIES`. */
 export const PORTION_FETCH_BASE_DELAY_MS = 400;
 
+// ─── Entities ────────────────────────────────────────────────────────────────
+
+/**
+ * Mongoose model name for the entity collection. Mongoose pluralises it to the
+ * `entities` collection.
+ *
+ * Formerly `reevitems`. Centralised here because the name was hard-coded at five
+ * independent call sites, each doing its own get-or-register.
+ */
+export const ENTITY_MODEL = 'entities';
+
+/** The physical collection name, for the admin portal's strict:false connection. */
+export const ENTITY_COLLECTION = 'entities';
+
+/** Model + collection for the verbatim raw upstream archive. */
+export const RAW_RESULT_MODEL = 'searchresultitem';
+export const RAW_RESULT_COLLECTION = 'searchresultitems';
+
 // ─── Worker Pool ─────────────────────────────────────────────────────────────
 
 /** Maximum times a worker will be automatically respawned after a crash. */

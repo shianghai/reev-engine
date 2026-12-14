@@ -33,6 +33,14 @@ endpoints:
       include_adult: "false"
     searchParam: query
     transformer: schemaMapper
+    # Re-fetch one movie for the entity refresher. The stored canonical URL ends
+    # in the TMDB id; the detail body has the same top-level keys as a search hit.
+    detail:
+      path: /movie/{id}
+      idFrom: url
+      idPattern: '(\d+)$'
+      params:
+        language: en-US
     pagination:
       type: page
       param: page
@@ -44,6 +52,10 @@ endpoints:
       poster_path:
         type: prefix
         value: https://image.tmdb.org/t/p/original
+      # The API returns no canonical page URL, so build one from the record id.
+      id:
+        type: prefix
+        value: https://www.themoviedb.org/movie/
       genre_ids:
         type: lookup_map
         lookup: genres
@@ -51,6 +63,7 @@ endpoints:
       - name: title
       - title: title
       - image_url: poster_path
+      - url: id
       - description: overview
       - release_date: release_date
       - vote_average: vote_average
@@ -68,6 +81,12 @@ endpoints:
       include_adult: "false"
     searchParam: query
     transformer: schemaMapper
+    detail:
+      path: /person/{id}
+      idFrom: url
+      idPattern: '(\d+)$'
+      params:
+        language: en-US
     pagination:
       type: page
       param: page
@@ -79,10 +98,15 @@ endpoints:
       profile_path:
         type: prefix
         value: https://image.tmdb.org/t/p/original
+      # The API returns no canonical page URL, so build one from the record id.
+      id:
+        type: prefix
+        value: https://www.themoviedb.org/person/
     schemaMapper:
       - name: name
       - title: name
       - image_url: profile_path
+      - url: id
       - description: known_for_department
 schemas: []
 lookups:

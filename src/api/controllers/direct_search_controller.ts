@@ -24,9 +24,23 @@ const SEARCH_WAIT_MS = config.SEARCH_WAIT_MS;
  */
 function toSourceShape(doc: Record<string, unknown>): Record<string, unknown> {
     const itemInfo = doc['itemInfo'];
-    return itemInfo && typeof itemInfo === 'object' && !Array.isArray(itemInfo)
+    const base = itemInfo && typeof itemInfo === 'object' && !Array.isArray(itemInfo)
         ? itemInfo as Record<string, unknown>
         : doc;
+
+    // Lift the core entity fields on top of the source-shaped payload. They are
+    // already present in `itemInfo` for most sources, but under whatever name
+    // that plugin's mapper chose — lifting them guarantees the four keys exist
+    // and mean the same thing across every source, which is the whole point of
+    // grouping by source rather than flattening.
+    //
+    // `identityKeys` is deliberately NOT projected: it is internal.
+    const out: Record<string, unknown> = { ...base };
+    for (const field of ['name', 'description', 'imageUrl', 'url', 'canonicalName'] as const) {
+        const value = doc[field];
+        if (value !== undefined && value !== null) out[field] = value;
+    }
+    return out;
 }
 
 /**
@@ -39,6 +53,10 @@ function toSourceShape(doc: Record<string, unknown>): Record<string, unknown> {
  * The client MUST supply a stable `searchId` (UUID). Page 1 opens the session;
  * later pages advance every source's cursor and require the session to still
  * exist (unknown/expired ids are rejected).
+ *
+ * Each item carries the four core entity fields (`name`, `description`,
+ * `imageUrl`, `url`) plus `canonicalName`, lifted on top of that source's own
+ * payload so a client can render any item without per-source knowledge.
  *
  * `results` is keyed by source (plugin id — the same values `sources` takes),
  * and every requested source gets a key even when it returned nothing, so the
@@ -87,6 +105,9 @@ export async function directSearchHandler(req: Request, res: Response, next: Nex
                 return;
             }
             sources = parsed as string[];
+        }else{
+            res.status(400).json({ error: 'Sources is required' });
+            return;
         }
 
         const cache = new SearchPaginationCache(ConnectionManager.getInstance().getRedisClient());

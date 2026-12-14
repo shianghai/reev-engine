@@ -36,6 +36,22 @@ export interface ClassifyAndExtractParams {
      * classifies the content into a registry category first.
      */
     category?: string;
+    /**
+     * Category already resolved for this item by {@link AIService.classifyBatch}.
+     * When set, the per-item classify call is skipped entirely — halving the LLM
+     * calls on the ai_enriched path.
+     */
+    preClassified?: CategoryKey | null;
+}
+
+/** One item's worth of classification input, for the batched classify call. */
+export interface ClassifyBatchItem {
+    index: number;
+    searchPhrase: string;
+    title?: string | undefined;
+    url?: string | undefined;
+    snippet?: string | undefined;
+    pageText: string;
 }
 
 export interface ClassifyAndExtractResult {
@@ -75,6 +91,12 @@ export interface PageCrawlerOptions {
     timeout?: number;
     maxContentLength?: number;
     maxTextLength?: number;
+    /**
+     * How long a crawled page stays valid, in hours. Taken from the plugin
+     * manifest's `refreshIntervalHours` — how stale a page may be is a property
+     * of the source, not of the cache. 0 (the default) disables caching.
+     */
+    cacheTtlHours?: number;
 }
 
 // ─── Google Search ───────────────────────────────────────────────────────────

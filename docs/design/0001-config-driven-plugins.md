@@ -1,3 +1,5 @@
+Status: done
+
 # Plan: Config-Driven Plugin Architecture with Hot Reload
 
 ## TL;DR

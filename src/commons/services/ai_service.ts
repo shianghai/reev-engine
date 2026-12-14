@@ -15,6 +15,7 @@ import type {
     AIServiceOptions,
     ClassifyAndExtractParams,
     ClassifyAndExtractResult,
+    ClassifyBatchItem,
     AIContext,
     ChatCompletionOptions,
 } from '../types/ai.js';
@@ -90,8 +91,13 @@ export default class AIService {
         try {
             // If the endpoint pins a concrete registry category, use it directly;
             // only "inferenced" (or an unset category) asks the AI to classify.
+            // Precedence: a category the endpoint pinned, then one already
+            // resolved by the batched classify call, and only then a per-item
+            // classify — which is the call this path exists to avoid.
             const pinned = params.category && params.category !== INFERENCED_CATEGORY ? params.category : null;
-            const category = pinned && getCategoryFields(pinned) ? (pinned as CategoryKey) : await this._classifyContent(params);
+            const category = pinned && getCategoryFields(pinned)
+                ? (pinned as CategoryKey)
+                : (params.preClassified ?? await this._classifyContent(params));
             const fields = getCategoryFields(category);
 
             let result: ClassifyAndExtractResult;
@@ -112,6 +118,80 @@ export default class AIService {
             logger.error({ error: (error as Error).message }, 'AIService.classifyAndExtract failed');
             return null;
         }
+    }
+
+    /**
+     * Classifies a whole page of results in ONE call.
+     *
+     * Classification needs only a title, URL, snippet and a short text prefix —
+     * so asking about ten items separately spends ten trips through a token
+     * bucket of burst 10 / refill 3-per-second (roughly 7 s of pure queueing for
+     * a page, before any per-call latency) to answer a question that fits in a
+     * single prompt.
+     *
+     * Returns a map of input index → category. A missing or out-of-range index
+     * is simply absent, never guessed: the caller falls back to a per-item
+     * classify for those.
+     */
+    async classifyBatch(items: ClassifyBatchItem[]): Promise<Map<number, CategoryKey>> {
+        const out = new Map<number, CategoryKey>();
+        if (!this.isConfigured || items.length === 0) return out;
+
+        const categoryListStr = Object.entries(this._categoryList)
+            .map(([key, desc]) => `  "${key}": ${desc}`)
+            .join('\n');
+
+        const systemPrompt = `You are a content classification engine for a search aggregator called Reev Engine.
+For EACH numbered page below, determine which entity category its primary subject belongs to, in the context of the user's search query.
+
+Available categories:
+${categoryListStr}
+
+Rules:
+- Pick the single BEST category per page.
+- Use "Unknown" ONLY as a last resort when no other category fits.
+- Return one object per numbered input, using the SAME index.
+- Respond with valid JSON only — no markdown, no explanation.
+
+Response format:
+{ "items": [{ "index": <number>, "category": "<category_key>" }] }`;
+
+        const perItemLimit = Math.max(
+            200,
+            Math.floor(AI_CLASSIFY_TEXT_LIMIT / Math.max(1, items.length)),
+        );
+
+        const userPrompt = items.map((item) => [
+            `--- Page ${item.index} ---`,
+            `Search query: "${item.searchPhrase}"`,
+            `Title: ${item.title || 'Unknown'}`,
+            `URL: ${item.url || 'Unknown'}`,
+            `Description: ${item.snippet || 'None'}`,
+            `Content: ${(item.pageText || '').slice(0, perItemLimit)}`,
+        ].join('\n')).join('\n\n');
+
+        try {
+            const response = await this._chatCompletion(systemPrompt, userPrompt, {
+                max_tokens: Math.min(2000, 100 + items.length * 40),
+            });
+            if (!response) return out;
+
+            const parsed = JSON.parse(response) as { items?: Array<{ index?: number; category?: string }> };
+            for (const entry of parsed.items ?? []) {
+                if (typeof entry.index !== 'number') continue;
+                const key = (entry.category || '').toLowerCase().trim();
+                if (this._categoryKeys.includes(key as CategoryKey)) {
+                    out.set(entry.index, key as CategoryKey);
+                }
+            }
+        } catch (error: unknown) {
+            logger.error(
+                { error: (error as Error).message },
+                'AIService.classifyBatch failed — falling back to per-item classification',
+            );
+        }
+
+        return out;
     }
 
     // ─── PRIVATE: Step 1 – Classify ──────────────────────────────────────────
@@ -150,7 +230,6 @@ Classify this page into the best entity category.`;
 
         try {
             const response = await this._chatCompletion(systemPrompt, userPrompt, {
-                temperature: 0.01,
                 max_tokens: 200,
             });
 
@@ -222,7 +301,6 @@ Extract the "${params.category}" schema fields and AI context from this page.`;
         try {
 
             const response = await this._chatCompletion(systemPrompt, userPrompt, {
-                temperature: 0.1,
                 max_tokens: 2000,
             });
 
@@ -266,7 +344,6 @@ Extract the "${params.category}" schema fields and AI context from this page.`;
                 messages: [
                     { role: 'user', content: userPrompt },
                 ],
-                temperature: options.temperature ?? 0.1,
                 max_tokens: options.max_tokens ?? this.maxTokens,
             });
 

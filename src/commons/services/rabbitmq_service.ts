@@ -267,7 +267,13 @@ export default class RabbitMQService {
         return this.ready;
     }
 
-    async shutdown(): Promise<void> {
+    /**
+     * Closes the channel and connection. `purge` (default true) also clears the
+     * search queue, which is what the consumer wants; a process that merely
+     * shares the broker (the refresher) must pass `false` so it does not drop
+     * searches queued for someone else.
+     */
+    async shutdown(opts: { purge?: boolean } = {}): Promise<void> {
         this.closing = true;
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
@@ -276,7 +282,7 @@ export default class RabbitMQService {
         try {
             if (this.channel) {
                 await this.channel.close();
-                await this.channel.purgeQueue(config.RABBITMQ_SEARCH_QUEUE);
+                if (opts.purge !== false) await this.channel.purgeQueue(config.RABBITMQ_SEARCH_QUEUE);
             }
         } catch (err) {
             logger.warn({ err }, 'RabbitMQService: channel close error');

@@ -1,7 +1,7 @@
 /**
  * Saved-items store for the admin portal.
  *
- * Prefers the real `reevitems` MongoDB collection (same one the engine
+ * Prefers the real `entities` MongoDB collection (same one the engine
  * persists to). If Mongo can't be reached quickly, it falls back to a bundled
  * sample dataset so the portal is still usable offline. Deletes are applied to
  * whichever backing store is active.
@@ -15,6 +15,7 @@ import { rescoreReviewed } from '../../commons/quality/review.js';
 import { overallOf } from '../../commons/quality/compute_quality.js';
 import type { QualityScores, ReviewInfo, ReviewerRole } from '../../commons/quality/types.js';
 import * as plugins from './plugins.js';
+import { ENTITY_COLLECTION } from '../../commons/constants.js';
 
 export interface Item {
     _id: string;
@@ -79,8 +80,8 @@ async function tryConnectMongo(): Promise<void> {
                 maxIdleTimeMS: config.ADMIN_MONGO_IDLE_MS,
             })
             .asPromise();
-        const schema = new mongoose.Schema({}, { strict: false, collection: 'reevitems' });
-        mongoModel = conn.model<Item>('reevitems_admin', schema, 'reevitems');
+        const schema = new mongoose.Schema({}, { strict: false, collection: ENTITY_COLLECTION });
+        mongoModel = conn.model<Item>('entities_admin', schema, ENTITY_COLLECTION);
         // ping to confirm the collection is reachable
         await mongoModel.estimatedDocumentCount().exec();
         backing = 'mongo';
@@ -225,7 +226,7 @@ export async function deleteItems(ids: string[]): Promise<number> {
  * Deterministic id builder — the same technique the engine's consumer uses when
  * it persists search results (see commons/utils/mongo_utils `constructId`): the
  * `id` is the JSON of the chosen identifying props, with nested object keys
- * sorted so equal items always produce a byte-identical id. The `reevitems`
+ * sorted so equal items always produce a byte-identical id. The `entities`
  * collection has a unique index on `id`, so this both prevents null-id
  * collisions and makes re-saving the same item idempotent.
  */

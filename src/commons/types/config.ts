@@ -99,6 +99,13 @@ export interface WorkerTask {
     page?: number;
     /** True on the first request of a session — the worker resets its cursor to page 1. */
     fresh?: boolean;
+    /**
+     * Cap on upstream pages this endpoint may fetch for the run. Set from the
+     * request's `depth`: an interactive search takes 1, a background crawl none.
+     */
+    maxPages?: number;
+    /** Refresh run: persisted re-sightings overwrite stored data (reviewed entities excepted). */
+    refresh?: boolean;
 }
 
 // ─── Environment ─────────────────────────────────────────────────────────────

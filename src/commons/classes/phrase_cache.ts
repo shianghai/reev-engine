@@ -1,11 +1,24 @@
 import { createClient, type RedisClientType } from 'redis';
 import logger from '../utils/logger.js';
 import { config } from '../config.js';
-import type { PhraseEndpointCache, CachedPhrase } from '../types/engine.js';
+import { normaliseKey } from '../quality/consensus.js';
+import type { CachedPhrase } from '../types/engine.js';
 
 /**
  * Redis-backed phrase cache for avoiding redundant API calls.
- * Key pattern: `phrase_cache:{endPointId}`.
+ * Key pattern: `phrase_cache:{endPointId}:{phraseKey}` — **one key per phrase**.
+ *
+ * It used to be one key per *endpoint*, holding every phrase ever searched in a
+ * single JSON blob, read-modify-written on every saved page. Two problems, both
+ * of which only appear at volume:
+ *
+ *  1. The value grew linearly with distinct search phrases. At 100k phrases that
+ *     is a multi-MB GET + parse + stringify + SET *per saved page*.
+ *  2. Concurrent searches on the same endpoint read-modify-wrote the same key,
+ *     losing updates and silently corrupting each other's resume positions.
+ *
+ * One key per phrase is O(1) in size, has no read-modify-write race, and costs
+ * nothing to serialise.
  *
  * Accepts an optional external Redis client (from ConnectionManager).
  * If none is provided, creates its own standalone connection (legacy mode).
@@ -42,58 +55,36 @@ export default class PhraseCache {
         }
     }
 
-    private _cacheKey(endPointId: string): string {
-        return `phrase_cache:${endPointId}`;
+    /**
+     * One key per (endpoint, phrase). The phrase is normalised so "iPhone 16"
+     * and "iphone 16" share a resume position rather than each crawling the
+     * source from page 1.
+     */
+    private _cacheKey(endPointId: string, searchPhrase: string): string {
+        return `phrase_cache:${endPointId}:${normaliseKey(searchPhrase)}`;
+    }
+
+    /** Reads the resume position for one phrase on one endpoint. */
+    async getPhrase(endPointId: string, searchPhrase: string): Promise<CachedPhrase | null> {
+        await this.ensureConnected();
+        const data = await this.client.get(this._cacheKey(endPointId, searchPhrase));
+        return data ? (JSON.parse(data) as CachedPhrase) : null;
     }
 
     /**
-     * Retrieves the cache for a given endpoint.
+     * Writes the resume position for one phrase. A plain SET of a small value —
+     * no read, so two concurrent searches on the same endpoint cannot clobber
+     * each other's progress on unrelated phrases.
      */
-    async getCache(endPointId: string): Promise<PhraseEndpointCache | null> {
+    async setPhrase(endPointId: string, searchPhrase: string, entry: CachedPhrase): Promise<void> {
         await this.ensureConnected();
-        const data = await this.client.get(this._cacheKey(endPointId));
-        if (!data) return null;
-
-        const parsed = JSON.parse(data) as {
-            endPointId: string;
-            apiName: string;
-            cachedPhrases: Record<string, CachedPhrase>;
-        };
-
-        return {
-            ...parsed,
-            cachedPhrases: new Map(Object.entries(parsed.cachedPhrases)),
-        };
-    }
-
-    /**
-     * Saves the current state of an endpoint cache.
-     */
-    async saveCache(cache: PhraseEndpointCache): Promise<PhraseEndpointCache> {
-        await this.ensureConnected();
-        const key = this._cacheKey(cache.endPointId);
-
-        const serializable = {
-            endPointId: cache.endPointId,
-            apiName: cache.apiName,
-            cachedPhrases: cache.cachedPhrases instanceof Map
-                ? Object.fromEntries(cache.cachedPhrases)
-                : cache.cachedPhrases,
-        };
-
+        const key = this._cacheKey(endPointId, searchPhrase);
         const ttl = config.CACHE_TTL_SECONDS;
         if (ttl > 0) {
-            await this.client.set(key, JSON.stringify(serializable), { EX: ttl });
+            await this.client.set(key, JSON.stringify(entry), { EX: ttl });
         } else {
-            await this.client.set(key, JSON.stringify(serializable));
+            await this.client.set(key, JSON.stringify(entry));
         }
-
-        return {
-            ...serializable,
-            cachedPhrases: new Map(Object.entries(
-                serializable.cachedPhrases as Record<string, CachedPhrase>,
-            )),
-        };
     }
 
     /** Disconnects the Redis client (only if this instance owns it). */

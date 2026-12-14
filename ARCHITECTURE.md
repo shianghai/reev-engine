@@ -7,57 +7,38 @@
 
 ## System Context
 
-Reev Engine is a multi-threaded search aggregation service. An HTTP client sends a search query; the engine fans it out across multiple external APIs in parallel, normalises and persists every result to MongoDB, then returns whatever has been collected within a timeout window.
+Reev Engine is a search aggregation service split into **three processes** that share MongoDB, Redis and RabbitMQ:
+
+| Process   | Entry                    | Role |
+|-----------|--------------------------|------|
+| API       | `src/api/index.ts`       | HTTP. Reads stored entities, publishes search tasks, waits on the event bus. Never runs the engine. |
+| Consumer  | `src/consumer/index.ts`  | Consumes search tasks and runs `ReevEngine` (worker pools, plugins), persisting entities. Replies on the `reev.search.events` bus. |
+| Refresher | `src/refresher/index.ts` | Finds stale entities and re-fetches them (detail endpoint, recrawl, or phrase re-search). Runs on a timer; the API never calls it and it consumes no queue. |
 
 ```
-                          ┌─────────────┐
-                          │ HTTP Client │
-                          └──────┬──────┘
-                                 │  GET /api/search?q=...
-                                 ▼
-                        ┌─────────────────┐
-                        │  Express v5 API │
-                        │  (search_controller)
-                        └────────┬────────┘
-                                 │
-          ┌──────────────────────┼──────────────────────┐
-          │                      │                      │
-          ▼                      ▼                      ▼
-   ┌─────────────┐       ┌─────────────┐       ┌─────────────┐
-   │  ReevEngine │       │  DBService  │       │  Connection │
-   │  (orchestrator)     │  (query layer)      │  Manager    │
-   └──────┬──────┘       └──────┬──────┘       │  (singleton)│
-          │                     │               └──┬──────┬──┘
-          │                     │  Mongoose         │      │
-          │                     ▼                   │      │
-          │              ┌────────────┐             │      │
-          │              │  MongoDB   │◄────────────┘      │
-          │              └────────────┘                    │
-          │                                                │
-          │              ┌────────────┐                    │
-          │              │   Redis    │◄───────────────────┘
-          │              └────────────┘
-          │
-          │  dispatches WorkerTask per endpoint
-          ▼
-   ┌──────────────┐      ┌──────────────┐
-   │  WorkerPool  │─────▶│  WorkerPool  │   ... (one pool per API)
-   │  (TMDB)      │      │  (Google)    │
-   └──────┬───────┘      └──────┬───────┘
-          │                     │
-          ▼                     ▼
-   ┌──────────────┐      ┌──────────────┐
-   │ Worker Thread│      │ Worker Thread│   ... (one per endpoint)
-   │ api_processor│      │ api_processor│
-   └──────┬───────┘      └──────┬───────┘
-          │                     │
-          │  Axios              │  Axios + Cheerio + AI
-          ▼                     ▼
-   ┌──────────────┐      ┌──────────────┐      ┌──────────────┐
-   │  TMDB API    │      │ Google CSE   │      │ OpenAI-compat│
-   │  (external)  │      │  (external)  │      │  AI API      │
-   └──────────────┘      └──────────────┘      └──────────────┘
+ HTTP client
+     |  GET /api/search?q=...
+     v
+ +--------+  1. read page   +---------+
+ |  API   |---------------->| MongoDB |<-----------------------------+
+ +---+----+                 +---------+                               |
+     | 2. short page?                                                  |
+     |    subscribe, then publish          +--------------------+      |
+     +----- reev.search.requests --------->|     Consumer       |------+ persist
+     |                                     |  ReevEngine        |
+     +<---- reev.search.events (saved/     |  WorkerPool/plugin |--> TMDB / Google / ...
+             complete) ------------------- +---------+----------+
+                                                     ^  search task, refresh:true
+                                                     |  (phrase re-search strategy)
+ +--------------------------+
+ | Refresher (timer, no API |-- detail / recrawl --> sources
+ |  link, no queue consumed)|-- persistBatch(refresh) --> MongoDB
+ |  Redis lock              |
+ |  refresher:leader        |
+ +--------------------------+
 ```
+
+Redis holds the phrase/crawl caches, the `search:exhausted:<key>` markers and the `refresher:leader` lock.
 
 ---
 
@@ -89,7 +70,9 @@ Responsibilities:
 - Dispatches tasks to the appropriate pool → receives `TaskHandle` per task
 - Tracks active searches and their handles in `Map<searchId, TaskHandle[]>`
 - Emits lifecycle events as workers complete or fail
-- `stopSearch(searchId)` — sends cooperative stop signals to all running workers
+- `stopSearch(searchId)` — sends cooperative stop signals to all running workers.
+  Reached from the API via a `stop` control message on the search queue; it is
+  cooperative, so a worker mid-page finishes that page before noticing.
 
 ---
 
@@ -149,7 +132,7 @@ DBService
    └── getItemById()    →  single document lookup
 ```
 
-Returns `PaginatedResponse<ReevItem>` with `{ items, total, page, pageSize, totalPages }`.
+Returns `PaginatedResponse<Entity>` with `{ items, total, page, pageSize, totalPages }`.
 
 ---
 
@@ -221,10 +204,24 @@ AIService
 5. When page > totalPages or isAborted():
    └── emit('done')  →  worker posts 'completed'  →  pool callback
 
-6. Controller receives search:complete event (or timeout)
-7. Controller queries DBService for saved results
-8. Controller sends JSON response to client
-9. Controller calls engine.stopSearch(searchId)
+1a. Controller reads the requested page from the store first. If it holds
+    `pageSize` items the response is returned immediately and NOTHING is
+    published (`published:false`). Staleness is the refresher's job, not
+    this endpoint's. See docs/design/0004-completeness-gated-search.md.
+1b. A short page for a phrase marked exhausted (`search:exhausted:<key>`)
+    is also returned as-is (`exhausted:true`, no publish).
+2.  Otherwise: SUBSCRIBE to the bus channel, THEN publish a `depth:'full'`
+    task with `targetCount = page * pageSize`. (The bus is at-most-once;
+    publishing first drops a fast consumer's event and costs the whole wait.)
+6.  On each `saved` event the controller re-reads the page (debounced) and
+    stops waiting once it is full, on `complete`, or at the deadline.
+    The engine stops paginating once it has saved `targetCount` items and
+    flags `search:complete` as `truncated`.
+7.  Controller re-reads the page from DBService (`hasMore`, no count).
+8.  Response carries `partial` (deadline hit, page short), `published`,
+    and `exhausted` (a CLEAN complete with a still-short page sets the marker).
+9.  If the CLIENT disconnects first, the controller publishes a `stop`
+    control message, which the consumer maps to engine.stopSearch(searchId).
 ```
 
 ### Google Flow (with crawl + AI enrichment)
@@ -314,7 +311,7 @@ Timeline:
 ─────────────────────────────────────────────────────────────────────▶ time
 
 Controller:
-  dispatch ──── wait (max 15s) ──── query DB ──── res.json() ──── stopSearch()
+  subscribe ─ publish ─ wait (deadline) ─ query DB ─ res.json() ─ publishStop()
                                                        │
 Engine:                                                │
   workers paginating... saving... saving...            │
@@ -349,14 +346,14 @@ The stop signal is **cooperative** — workers finish saving whatever page they'
 
 ## Startup & Shutdown Sequence
 
-### Startup (`src/index.ts`)
-```
-1. ConnectionManager.getInstance().init()    →  MongoDB + Redis connected
-2. new DBService().init()                    →  model ready
-3. new ReevEngine().init()                   →  worker pools created
-4. createApp({ engine, dbService })          →  Express app configured
-5. app.listen(PORT)                          →  accepting requests
-```
+### Startup
+API (`src/api/index.ts`): connections → `DBService` → RabbitMQ + event bus → `createApp` → `listen`.
+
+Consumer (`src/consumer/index.ts`): connections → `DBService` → `ReevEngine.init()` (worker pools) → RabbitMQ + event bus →
+purge the search queue → consume tasks.
+
+Refresher (`src/refresher/index.ts`): connections → `DBService` (registers the model) → `PluginRegistry.loadAll()` →
+RabbitMQ (publish only, for phrase re-search tasks) → start the tick loop.
 
 ### Shutdown (SIGINT / SIGTERM)
 ```
@@ -369,10 +366,13 @@ The stop signal is **cooperative** — workers finish saving whatever page they'
 
 ## Schema & Data Model
 
-All results — regardless of source — are normalised into a single `ReevItem` document:
+All results — regardless of source — are normalised into a single `Entity`
+document. The collection stores **entities, not sightings**: a re-sighting is
+recognised by its `identityKeys` and merges names into the existing record
+rather than inserting a second one (see `commons/entity/entity_repository.ts`).
 
 ```
-reevitems collection
+entities collection
 ┌──────────────────────────────────────────────────────────┐
 │  id: string           (deterministic, from _idProps)     │
 │  category: string     (e.g. 'movie', 'person', 'google')│
@@ -396,8 +396,29 @@ reevitems collection
 │    reviewedAt, notes                                     │
 │  }                                                       │
 │  fetchedAt: Date      (drives the Timeliness attribute)  │
+│  lastSeenAt: Date     (bumped on a re-sighting)          │
 │  itemInfo: Mixed      (category-specific schema fields)  │
+│                                                          │
+│  ── core entity fields ──                                │
+│  name, description, imageUrl, url                        │
+│      the source-agnostic projection of itemInfo: with    │
+│      these four a UI renders an item from ANY source     │
+│      without knowing its category or plugin              │
+│                                                          │
+│  ── identity ──                                          │
+│  canonicalName: string   ('Apple iPhone 17 Pro Max')     │
+│  canonicalKey: string    (normaliseKey(canonicalName))   │
+│  canonicalNameConfidence: number  (0–1)                  │
+│  aliases: string[]       (every observed name)           │
+│  identityKeys: string[]  (multikey index; INTERNAL —     │
+│      projected out of client responses)                  │
+│  searchPhraseKey: string (normalised; exact-match read)  │
 └──────────────────────────────────────────────────────────┘
+
+Alongside it, `searchresultitems` archives each upstream item **verbatim**, so a
+better extractor can be re-run over historical results without re-querying (and
+re-paying for) every source. Written fire-and-forget off the request path; its
+unique `rawHash` makes a replayed page idempotent.
 ```
 
 ### Quality model

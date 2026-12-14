@@ -25,7 +25,6 @@ export interface ExtractionOptions<T extends z.ZodTypeAny = z.ZodAny> {
     /** Max retries on validation failure (default: 2). */
     maxRetries?: number;
     /** Temperature override — lower = more deterministic (default: 0.1). */
-    temperature?: number;
     /** Max tokens for the response (default: from config). */
     maxTokens?: number;
     /** Whether to cache results in Redis (default: true). */
@@ -43,11 +42,42 @@ export interface ExtractionOptions<T extends z.ZodTypeAny = z.ZodAny> {
  * The `instruction` tells the AI *what* to extract — no need to predefine
  * every possible shape in code.
  *
- * Uses assistant prefill (`{`) to force JSON output from Claude.
+ * JSON output is requested through the system prompt and recovered
+ * tolerantly, because assistant prefill is rejected by current models.
  * Retries with Zod error feedback so the model can self-correct.
  *
  * @returns Parsed (and optionally validated) data, or `null` if all retries fail.
  */
+/**
+ * Recovers a JSON value from a model response that may wrap it in ```json
+ * fences or surrounding prose. Throws if nothing parseable is present, so the
+ * caller's retry loop can feed the failure back to the model.
+ */
+function parseJsonLoose(text: string): unknown {
+    const trimmed = (text ?? '').trim();
+    if (!trimmed) throw new Error('Empty response from AI');
+
+    const candidates: string[] = [trimmed];
+
+    const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence?.[1]) candidates.push(fence[1]);
+
+    for (const [open, close] of [['{', '}'], ['[', ']']] as const) {
+        const first = trimmed.indexOf(open);
+        const last = trimmed.lastIndexOf(close);
+        if (first !== -1 && last > first) candidates.push(trimmed.slice(first, last + 1));
+    }
+
+    for (const candidate of candidates) {
+        try {
+            return JSON.parse(candidate.trim());
+        } catch {
+            // try the next shape
+        }
+    }
+    throw new Error('AI response contained no parseable JSON');
+}
+
 export async function extract<T extends z.ZodTypeAny>(
     opts: ExtractionOptions<T>,
 ): Promise<z.infer<T> | null> {
@@ -56,7 +86,6 @@ export async function extract<T extends z.ZodTypeAny>(
         content,
         schema,
         maxRetries = 2,
-        temperature = 0.1,
         maxTokens = AI_MAX_TOKENS,
         cache = true,
     } = opts;
@@ -89,6 +118,13 @@ export async function extract<T extends z.ZodTypeAny>(
                 { role: 'user', content },
             ];
 
+            // NOTE: no assistant prefill. Prefilling the last assistant turn with
+            // `{` used to force JSON, but current models (Opus 5, Sonnet 5, the
+            // 4.6+ family) reject prefills with a 400 — which would fail every
+            // call, exactly the silent-total-failure this endpoint just suffered
+            // from a bad base URL. The system prompt asks for JSON instead and
+            // `parseJsonLoose` recovers it from any fences or prose.
+
             // On retry, feed back the validation error so the model can self-correct
             if (attempt > 0 && lastError instanceof z.ZodError) {
                 userMessages.push({
@@ -97,13 +133,12 @@ export async function extract<T extends z.ZodTypeAny>(
                 });
             }
 
-            // Prefill assistant with `{` to force JSON output
-            userMessages.push({ role: 'assistant', content: '{' });
-
             const response = await anthropic.messages.create({
                 model: AI_MODEL,
                 max_tokens: maxTokens,
-                temperature,
+                // NOTE: no `temperature`. Sampling parameters are rejected with a
+                // 400 on current models; the schema + retry loop is what keeps
+                // the output well-formed.
                 system: systemPrompt,
                 messages: userMessages,
             });
@@ -114,9 +149,7 @@ export async function extract<T extends z.ZodTypeAny>(
                 throw new Error('Empty response from AI');
             }
 
-            // Prepend the prefilled `{` back to reconstruct full JSON
-            const rawJson = '{' + textBlock.text;
-            const parsed = JSON.parse(rawJson);
+            const parsed = parseJsonLoose(textBlock.text);
 
             // Validate with Zod if a schema was provided
             if (schema) {
@@ -132,7 +165,7 @@ export async function extract<T extends z.ZodTypeAny>(
             }
 
             logger.debug({ attempt }, 'AI extraction succeeded (unvalidated)');
-            return parsed;
+            return parsed as z.infer<T>;
         } catch (err) {
             lastError = err;
             // Auth/billing rejections repeat forever — stop retrying and open

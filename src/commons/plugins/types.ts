@@ -112,6 +112,28 @@ export type PluginSchemaMapperEntry = Record<string, string | string[]>;
  */
 export type PluginTransformerFn = (items: Record<string, unknown>[]) => Record<string, unknown>[] | Promise<Record<string, unknown>[]>;
 
+// ─── Detail lookup ───────────────────────────────────────────────────────────
+
+/**
+ * Fetches ONE stored entity's current record from its source, so the entity
+ * refresher can update it without re-running a search.
+ */
+export interface PluginEndpointDetail {
+    /** Request path; `{id}` is replaced with the id resolved via `idFrom`. e.g. `/movie/{id}`. */
+    path: string;
+    /** Dot path on the stored entity that yields the id, e.g. `itemInfo.id`. */
+    idFrom: string;
+    /**
+     * Optional regex with one capture group, applied to the value at `idFrom`
+     * to extract the id (e.g. `(\d+)$` to pull the id off a canonical URL).
+     */
+    idPattern?: string;
+    method?: 'GET';
+    params?: Record<string, string>;
+    /** Where the record sits in the response body. Default: the whole body. */
+    responsePath?: string | string[];
+}
+
 // ─── Endpoint ────────────────────────────────────────────────────────────────
 
 export interface PluginEndpoint {
@@ -136,6 +158,8 @@ export interface PluginEndpoint {
      * - Any other string: loads a custom .mjs transformer file from the plugin directory
      */
     transformer?: string;
+    /** How to re-fetch a single entity from this endpoint (used by the refresher). */
+    detail?: PluginEndpointDetail;
 }
 
 // ─── Schema ──────────────────────────────────────────────────────────────────
